@@ -1,0 +1,659 @@
+#!/usr/bin/env python3
+"""The private test bed: one command for every test setup of the Arma server. Never the live one.
+
+  bed.py up <profile> [--mod DIR | --no-mod] [--bridge PBO] [--workshop ID ...] [--localmod DIR ...] [--hc N] [--idle MIN]
+  bed.py run <file.sqf> [timeout s]      run a script, print what it reports ([tag, data] call CHRT_out)
+  bed.py scenario <name> [args]          a packaged test from test/scenarios (bed.py scenario lists them)
+  bed.py modcheck [--workshop ID ...] [--localmod DIR ...] [--hc N]    is a mod safe to add? (starts and stops its own servers)
+  bed.py fetch ID ...                    download Workshop items into the test copy only
+  bed.py status | errors | report [run folder] | down | selftest
+
+Profiles:
+  map        plain test mission (test/mission), map mods only; the mod is built from this checkout
+  antistasi  Antistasi Ultimate's own mission before a campaign starts (markers, route list)
+  live       the live server's mod list and bridge with a fresh copy of the live save, no network
+  inspect    test/inspect, joinable from the LAN and Tailscale (for a person with a game client)
+
+It stops itself after --idle minutes (default 20) without a command. docs/TESTBED.md has the rest.
+"""
+import shutil, datetime, fcntl, json, os, re, secrets, subprocess, sys, tempfile, time
+
+HERE = os.path.dirname(os.path.abspath(__file__)); REPO = os.path.dirname(HERE)
+LIVE = os.environ.get("CHR_BED_LIVE") or sys.exit("set CHR_BED_LIVE to the live server's container name (its Pterodactyl id)")   # read its process list, nothing else
+VOL = "/var/lib/pterodactyl/volumes/" + LIVE     # its files, seen only through the overlay below
+# A second or third bed beside the first, for work that runs at the same time: CHR_BED_SLOT=2 test/bed.py ...
+# Each slot has its own test copy, container, state and runs; every tool that calls bed.py follows the variable.
+SLOT = os.environ.get("CHR_BED_SLOT", "1")
+if SLOT not in ("1", "2", "3"): sys.exit("CHR_BED_SLOT must be 1, 2 or 3")
+_S = "" if SLOT == "1" else SLOT
+ROOT = os.path.expanduser("~/chr-work/test" + _S); M = ROOT + "/merged"; Q = M + "/chrtest/q"; STATE = ROOT + "/bed.json"
+NAME = "chrtest" + _S; IMAGE = "pterodactyl-arma3-antistasi-arm64:1"
+CORES = "0-4,10-14"                              # the efficiency cores; the live server owns 5-9,15-19
+W = "steamapps/workshop/content/107410"
+SIZE, FILES, TICK = 262144, 20000, 2             # command queue, must match test/mission/init.sqf
+PROFILES = {
+    "map": dict(cfg="chrtest_server.cfg", ids=[], queue_mod=False),
+    "antistasi": dict(cfg="chrant_server.cfg", ids=["450814997", "3020755032"], queue_mod=True),   # CBA, Antistasi Ultimate
+    "inspect": dict(cfg="chrinspect_server.cfg", ids=["450814997"], queue_mod=True),               # CBA: see issue #30
+    "live": dict(cfg="test_main.cfg", queue_mod=True),
+}
+# diag_log cuts a line at about 1,000 characters: long values go out in numbered parts and are joined here
+PRE = '''private _chrtOut = {
+	params ["_t", "_v"];
+	private _s = if (_v isEqualType "") then { _v } else { str _v };
+	isNil {
+		CHRT_seq = (missionNamespace getVariable ["CHRT_seq", 0]) + 1;
+		private _n = (ceil ((count _s) / 800)) max 1;
+		for "_i" from 0 to _n - 1 do { diag_log text format ["CHRT@TOK|%1|%2|%3|%4|%5", CHRT_seq, _i, _n, _t, _s select [_i * 800, 800]] };
+	};
+};
+["__fps", diag_fps] call _chrtOut;
+private _chrtR = call {
+'''
+POST = '''
+};
+["__fps", diag_fps] call _chrtOut;
+if (isNil "_chrtR") then { nil } else { _chrtR }
+'''
+
+
+def sh(*a, **kw):
+    return subprocess.run(a, capture_output=True, text=True, errors="replace", **kw)
+
+
+def sudo(*a, **kw):
+    r = sh("sudo", "-n", *a, **kw)
+    if r.returncode: sys.exit("sudo %s: %s" % (" ".join(a[:3]), r.stderr.strip()[:300]))
+    return r.stdout
+
+
+def running(name=NAME):
+    return sh("docker", "inspect", "-f", "{{.State.Running}}", name).stdout.strip() == "true"
+
+
+def logs(*args, name=NAME):
+    r = sh("docker", "logs", *args, name)
+    return (r.stdout + r.stderr).replace("\r", "").split("\n")
+
+
+def state():
+    return json.load(open(STATE)) if os.path.exists(STATE) else None
+
+
+def install(src, dst, mode="644"):
+    sudo("install", "-D", "-o", "988", "-g", "docker", "-m", mode, src, dst)
+
+
+def pack(srcdirs, dst, prefix):
+    """Pack the files of the given folders (and single files as name=path) into one PBO in the overlay."""
+    with tempfile.TemporaryDirectory() as t:
+        for s in srcdirs:
+            if "=" in s: n, p = s.split("=", 1); sh("cp", p, t + "/" + n)
+            else: sh("cp", "-r", s + "/.", t)
+        r = sh(sys.executable, REPO + "/tools/pbo.py", "pack", t, t + ".pbo", prefix)
+        if r.returncode: sys.exit(r.stderr)
+        install(t + ".pbo", dst); os.unlink(t + ".pbo")
+
+
+# ---------- up, down, the idle watcher
+
+def mount():
+    for d in ("upper", "work", "merged", "runs"): os.makedirs(ROOT + "/" + d, exist_ok=True)      # a new slot starts empty
+    if not os.path.ismount(M):
+        sudo("mount", "-t", "overlay", "overlay", "-o", "lowerdir=%s,upperdir=%s/upper,workdir=%s/work" % (VOL, ROOT, ROOT), M)
+        sudo("chown", "988:docker", M)
+
+
+def up(profile, mod=None, bridge=None, workshop=(), hc=0, idle=20, localmod=()):
+    p = PROFILES.get(profile) or sys.exit("profile: one of " + ", ".join(PROFILES))
+    if running(): sys.exit("a test server is already up (bed.py status); one at a time: bed.py down first")
+    if profile == "inspect" and SLOT != "1": sys.exit("inspect binds host ports: slot 1 only")
+    if hc and profile == "map": sys.exit("the plain test mission has no headless client slot: use antistasi, live or inspect")
+    live = profile == "live"; no_mod = mod == "none"
+    if live:
+        top = [l for l in sh("docker", "top", LIVE, "-o", "pid,args").stdout.split("\n") if "arma3server_x64" in l and "-client" not in l]
+        found = re.search(r'-mod="([^"]*)"', top[0]) if top else None
+        mods = (found or sys.exit("the live server is not running: its mod list is read from its process"))[1]
+    sh("docker", "rm", "-f", NAME)
+    # The live profile starts from the live files alone: drop earlier overrides and the old save copy.
+    # Only with the overlay unmounted: deleting in its upper folder while mounted hangs the next start.
+    if live and os.path.ismount(M): sudo("umount", M)
+    if live: sudo("rm", "-rf", *(ROOT + "/upper/" + d for d in ("configs", "servermods", "mods")))
+    mount()
+
+    for f in ("chrtest_server.cfg", "chrant_server.cfg"):      # the two fixed test configs live in slot 1's test copy
+        if SLOT != "1" and not os.path.exists(M + "/" + f): sudo("cp", "-p", os.path.expanduser("~/chr-work/test/upper/") + f, M + "/" + f)
+    mod_at = M + ("/mods" if live else "") + "/@chr_continued/addons"
+    with tempfile.TemporaryDirectory() as t:
+        if mod == "none":
+            if live: sys.exit("--no-mod is for the map profiles: the live copy runs what the live server runs")
+            mod = None
+        elif not mod and not live:            # what is being tested by default: this checkout
+            r = sh(REPO + "/build.sh", t + "/@chr_continued"); mod = t + "/@chr_continued"
+            if r.returncode: sys.exit("build.sh: " + r.stderr[-400:])
+        if mod:
+            pbos = [f for f in os.listdir(mod + "/addons") if f.endswith(".pbo")] or sys.exit("no .pbo in %s/addons" % mod)
+            sudo("sh", "-c", 'rm -f "$1"/*.pbo "$1"/*.bisign', "-", mod_at)
+            for f in pbos: install(mod + "/addons/" + f, mod_at + "/" + f)
+        # the roads of the build under test, for the pictures (tools/draw.py): not always this checkout's plan
+        shutil.rmtree(ROOT + "/mod_roads", ignore_errors=True)
+        for f in ([f for f in pbos if "north" in f] if mod else []):
+            sh(sys.executable, REPO + "/tools/pbo.py", "extract", mod + "/addons/" + f, "data/roads.*", ROOT + "/mod_roads")
+    if bridge:
+        if not live: sys.exit("--bridge goes with the live profile")
+        install(bridge, M + "/servermods/@a3gm/addons/a3gm.pbo")
+    pack([HERE + "/queue_mod", "fn_init.sqf=" + HERE + "/mission/init.sqf"], M + "/@chrt_q/addons/chrt_q.pbo", "chrt_q")
+    pack([HERE + "/mission"], M + "/mpmissions/chrtest.chernarusredux.pbo", "")
+    sudo("rm", "-rf", M + "/chrtest/q"); sudo("install", "-d", "-m", "777", M + "/chrtest", Q)
+    for n in range(1, FILES + 1):             # one sparse fixed-size file per command (test/mission/init.sqf)
+        with open("%s/%d.sqf" % (Q, n), "wb") as f: f.truncate(SIZE)
+
+    # server settings. Lines with passwords are written, never printed.
+    binds = ["127.0.0.1"]; password = ""
+    if live:                                   # the live settings; no network, so no join password is needed
+        cfg = sudo("cat", VOL + "/configs/main.cfg")
+        cfg = re.sub(r'(?m)^\s*hostname\s*=.*$', 'hostname = "private test (not the real server)";', cfg)
+        cfg = re.sub(r'(?m)^\s*password\s*=.*$', 'password = "";', cfg)
+    elif profile == "inspect":                 # joinable from this machine's own networks, no join password
+        sudo("rm", "-rf", M + "/mpmissions/chr_inspect.chernarusredux")
+        pack([HERE + "/inspect"], M + "/mpmissions/chr_inspect.chernarusredux.pbo", "")   # packed: a client that joins a folder mission crashed
+        base = sudo("cat", M + "/chrtest_server.cfg")
+        cfg = 'password = "";\nhostname = "chr inspection (private)";\n' + "\n".join(
+            l for l in base.split("\n") if not re.match(r'(?i)\s*(password\s*=|class Missions|hostname)', l))
+        cfg += '\nheadlessClients[] = {"127.0.0.1"}; localClient[] = {"127.0.0.1"}; requiredSecureId = 0;\n'
+        cfg += 'class Missions { class T { template = "chr_inspect.chernarusredux"; difficulty = "Regular"; }; };\n'
+        binds += [a.split()[3].split("/")[0] for a in sh("ip", "-4", "-o", "addr", "show", "scope", "global").stdout.split("\n")
+                  if a and not re.match(r"(br-|docker|pterodactyl|veth)", a.split()[1])]
+    else:
+        cfg = None
+        found = re.search(r'(?m)^\s*password\s*=\s*"([^"]*)"', sudo("cat", M + "/" + p["cfg"]))
+        password = found[1] if found else ""
+    if cfg: sudo("install", "-o", "988", "-g", "docker", "-m", "640", "/dev/stdin", M + "/" + p["cfg"], input=cfg)
+
+    base = ["docker", "run", "-d", "--cpuset-cpus", CORES, "--user", "988:988", "-e", "HOME=/home/container",
+            "-e", "FEX_ROOTFS=/opt/x86-rootfs", "-v", M + ":/home/container", "-w", "/home/container",
+            "--tmpfs", "/tmp:rw,exec,size=100M", "--entrypoint", "FEX"]
+    extra = ""
+    for i in workshop:                         # only what is on disk: bed.py fetch downloads into the test copy
+        if not os.path.isdir("%s/%s/%s" % (M, W, i)): sys.exit("Workshop item %s is not on disk: test/bed.py fetch %s" % (i, i))
+        if not live or "/%s;" % i not in mods + ";": extra += ";%s/%s" % (W, i)
+    for n, d in enumerate(localmod):           # a mod folder of ours (has addons/), copied into the test copy
+        sudo("rm", "-rf", "%s/@chrt_x%d" % (M, n)); sudo("cp", "-r", d, "%s/@chrt_x%d" % (M, n))
+        sudo("chown", "-R", "988:docker", "%s/@chrt_x%d" % (M, n)); extra += ";@chrt_x%d" % n
+    if live:
+        port = 2412; mods += extra
+        cmd = base + ["--name", NAME, "--memory", "24g", "--network", "none", IMAGE, "./arma3server_x64", "-limitFPS=50",
+                      "-world=empty", "-cfg=/home/container/configs/basic.cfg", "-autoInit", "-mod=" + mods, "-config=" + p["cfg"],
+                      "-port=%d" % port, "-name=antistasi_server", "-profiles=/home/container/configs/profiles", "-filePatching",
+                      "-serverMod=servermods/@a3kf;servermods/@a3gm;@chrt_q"]
+    else:
+        port = 2402
+        mods = "%s/583496184;%s/1128256978" % (W, W) + "".join(";%s/%s" % (W, i) for i in p["ids"]) + extra + ("" if no_mod else ";@chr_continued")
+        # host ports only for slot 1 (inspect joins through them); a second bed would collide on them
+        ports = [x for ip in binds for x in ("-p", "%s:2402-2405:2402-2405/udp" % ip)] if SLOT == "1" else []
+        cmd = base + ["--name", NAME, "--memory", "24g"] + ports + [IMAGE, "./arma3server_x64", "-port=2402", "-config=" + p["cfg"],
+                      "-cfg=configs/basic.cfg", "-profiles=testprofiles", "-name=chrtest", "-filePatching", "-autoInit", "-limitFPS=50",
+                      "-world=empty", "-mod=" + mods + (";@chrt_q" if p["queue_mod"] else "")]
+    t0 = time.time()
+    r = sh(*cmd)
+    if r.returncode: sys.exit("docker run: " + r.stderr.strip()[-400:])
+    run_dir = "%s/runs/%s-%s" % (ROOT, time.strftime("%Y%m%d-%H%M%S"), profile); os.makedirs(run_dir)
+    st = dict(profile=profile, started=t0, idle=idle, hc=hc, run=run_dir, port=port, binds=binds, added=extra,
+              mods=mods.replace(extra, "") if extra else mods)
+    json.dump(st, open(STATE, "w"))
+    while not any("CHRT|boot|" in l for l in logs()):
+        if not running(): sys.exit("the test server stopped while starting:\n" + "\n".join(logs("--tail", "15")))
+        if time.time() - t0 > 900: sys.exit("no boot line after 15 minutes (bed.py down to stop it)")
+        time.sleep(5)
+    st["boot_s"] = round(time.time() - t0); json.dump(st, open(STATE, "w"))
+    for i in range(hc):                        # real headless clients, like the live server's
+        sh("docker", "rm", "-f", "%s-hc%d" % (NAME, i + 1))
+        r = sh(*base, "--name", "%s-hc%d" % (NAME, i + 1), "--memory", "12g", "--network", "container:" + NAME, IMAGE,
+               "./arma3server_x64", "-client", "-connect=127.0.0.1", "-port=%d" % port, "-password=" + password,
+               "-profiles=hcprofiles%d" % (i + 1), "-name=chrhc%d" % (i + 1), "-limitFPS=50", "-world=empty", "-mod=" + mods)
+        if r.returncode: sys.exit("headless client: " + r.stderr.strip()[-300:])
+    subprocess.Popen([sys.executable, os.path.abspath(__file__), "_watch"], start_new_session=True,
+                     stdout=open(ROOT + "/watch.log", "a"), stderr=subprocess.STDOUT)
+    print("up: %s, ready after %d s%s. Stops itself after %d min without a command. Run folder: %s"
+          % (profile, st["boot_s"], ", %d headless client(s) starting" % hc if hc else "", idle, run_dir))
+    for l in logs():
+        if re.search(r"chr_continued\|north\|ground|antistasi markers|A3GM\|installed|chr_continued\|antistasi\|places", l): print("  " + l.strip())
+
+
+def down(why="asked"):
+    st = state()
+    names = [n for n in sh("docker", "ps", "-a", "--format", "{{.Names}}").stdout.split() if n == NAME or n.startswith(NAME + "-hc")]
+    if st and running():
+        try: report()
+        except Exception as e: print("report not written:", e)
+    for n in names: sh("docker", "rm", "-f", n)
+    if os.path.ismount(M): sh("sudo", "-n", "umount", M)
+    if st: os.unlink(STATE)
+    print("down (%s): stopped %s" % (why, ", ".join(names) or "nothing"))
+
+
+def idle_s(st):
+    """Seconds since the last command ended; 0 while one runs."""
+    for f in os.listdir(ROOT):
+        if f.startswith("busy.") and os.path.exists("/proc/" + f[5:]): return 0
+    last = os.path.getmtime(ROOT + "/last") if os.path.exists(ROOT + "/last") else 0
+    return time.time() - max(last, st["started"] + st.get("boot_s", 0))
+
+
+def watch():
+    while True:
+        time.sleep(30)
+        st = state()
+        if not st or not running(): return
+        if idle_s(st) > st["idle"] * 60:
+            print(time.strftime("%F %T"), "idle for %d min: stopping" % st["idle"], flush=True)
+            return down("idle")
+
+
+# ---------- running scripts
+
+def strip_comments(s):
+    """compile knows no comments. Cut // and /* */ outside strings."""
+    out, i, q = [], 0, None
+    while i < len(s):
+        c = s[i]
+        if q:
+            out.append(c)
+            if c == q:
+                if s[i + 1:i + 2] == q: out.append(q); i += 1      # a doubled quote stays inside the string
+                else: q = None
+        elif c in "\"'": q = c; out.append(c)
+        elif s.startswith("//", i):
+            j = s.find("\n", i); i = len(s) if j < 0 else j; continue
+        elif s.startswith("/*", i):
+            j = s.find("*/", i + 2); i = len(s) if j < 0 else j + 2; continue
+        else: out.append(c)
+        i += 1
+    return "".join(out)
+
+
+def join_parts(lines, tok):
+    """Log lines -> [(tag, text)] of this run, long values put together again, in the order they were sent."""
+    parts, mark = {}, "CHRT@%s|" % tok
+    for l in lines:
+        if mark not in l: continue
+        seq, i, n, tag, chunk = l[l.index(mark) + len(mark):].split("|", 4)
+        parts.setdefault(int(seq), [tag, {}, int(n)])[1][int(i)] = chunk
+    return [(tag, "".join(ch.get(i, "<part lost>") for i in range(n))) for _, (tag, ch, n) in sorted(parts.items())]
+
+
+STAMP = re.compile(r"^\s*\d{1,2}:\d\d:\d\d ")
+
+
+def parse_errors(lines):
+    """Script errors in log lines -> [signature]: the message, then the file and line, or where in the script it stopped."""
+    out, cur = [], None
+    for l in lines + [""]:
+        l = STAMP.sub("", l)
+        if cur and "msg" in cur:               # the line after the message names the file, if a file is known
+            out.append("%s @ %s" % (cur["msg"], l.strip()[5:] if l.startswith("File ") else cur["at"])); cur = None
+        if l.startswith("Error in expression"): cur = dict(at="")
+        elif cur and l.startswith("  Error position: <"): cur["at"] = l[19:].strip()[:50]
+        elif cur and l.startswith("  Error "): cur["msg"] = l[8:].strip()
+    return out
+
+
+def known(profile):
+    f = "%s/known_errors/%s.txt" % (HERE, profile)
+    return [l.strip() for l in open(f) if l.strip() and not l.startswith("#")] if os.path.exists(f) else []
+
+
+def split_new(errors, profile):
+    k = known(profile); return [e for e in errors if not any(x in e for x in k)]
+
+
+def run(code, timeout=600, label="script"):
+    """Run SQF on the test server -> (rows [(tag, text)], result text or None, new script errors during the run)."""
+    st = state()
+    if not st or not running(): sys.exit("the test bed is not up: test/bed.py up <profile>")
+    tok = "%d-%d" % (os.getpid(), time.time() * 1000 % 10**9); rid = "//ID " + tok
+    body = (rid + "\n" + PRE.replace("TOK", tok) + strip_comments(code).replace("call CHRT_out", "call _chrtOut") + POST).encode()
+    if len(body) > SIZE: sys.exit("script too long for one command file; split it")
+    boot = [l for l in logs("-t") if "CHRT|boot|" in l] or sys.exit("the test server has not booted (no CHRT|boot line)")
+    boot_t = datetime.datetime.fromisoformat(boot[-1].split()[0][:26].rstrip("Z")).replace(tzinfo=datetime.timezone.utc).timestamp()
+    busy = "%s/busy.%d" % (ROOT, os.getpid()); open(busy, "w").close()
+    try:
+        t0 = time.time(); since = str(int(t0) - 1)
+        with open(Q + "/.lock", "a+") as lock:   # two callers must not pick the same file
+            fcntl.flock(lock, fcntl.LOCK_EX); lock.seek(0)
+            n = max(int((time.time() - boot_t) / TICK) + 4, int(lock.read().strip() or 0) + 1)
+            if n > FILES: sys.exit("command files used up: bed.py down, then up again")
+            with open("%s/%d.sqf" % (Q, n), "r+b") as f: f.write(body.ljust(SIZE))
+            lock.seek(0); lock.truncate(); lock.write(str(n)); lock.flush()
+        while True:
+            time.sleep(2)
+            lines = logs("--since", since)
+            a = next((i for i, l in enumerate(lines) if "CHRT|start|" in l and rid in l), None)
+            b = next((i for i, l in enumerate(lines) if "CHRT|done|" in l and rid in l), None)
+            if b is not None: break
+            if time.time() - t0 > timeout: sys.exit("timeout: no CHRT|done line after %d s (%s)" % (timeout, label))
+            if not running(): sys.exit("the test server stopped during the run")
+    finally:
+        os.unlink(busy); open(ROOT + "/last", "w").close()
+    rows = join_parts(lines[a:b + 1], tok)
+    fps = [float(v) for t, v in rows if t == "__fps"]; rows = [r for r in rows if r[0] != "__fps"]
+    done = lines[b][lines[b].index("CHRT|done|") + 10:]
+    result = None if done.endswith(',"nil"]') else done
+    errors = parse_errors(lines[a:b + 1]); new = split_new(errors, st["profile"])
+    rec = dict(t=time.strftime("%T"), label=label, seconds=round(time.time() - t0), fps=fps, rows=len(rows), errors=errors, new=new, result=result)
+    with open(st["run"] + "/commands.jsonl", "a") as f: f.write(json.dumps(rec) + "\n")
+    with open(st["run"] + "/out.jsonl", "a") as f: f.write(json.dumps(dict(label=label, rows=rows)) + "\n")
+    return rows, result, new
+
+
+def cli_run(argv):
+    src, timeout = argv[0], int(argv[1]) if len(argv) > 1 else 600
+    rows, result, new = run(open(src).read(), timeout, os.path.basename(src))
+    for tag, text in rows: print("%s|%s" % (tag, text))
+    for e in new: print("ERROR:", e, file=sys.stderr)
+    if result is None:                         # a script that does not compile ends like this, silently
+        print("the script returned nothing: it did not compile, or it ended without a value", file=sys.stderr); sys.exit(2)
+    print("done|" + result)
+
+
+# ---------- status, errors
+
+def status():
+    st = state()
+    if not st: return print("down")
+    up_ = running()
+    mem = sh("docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", NAME).stdout.strip() if up_ else "-"
+    hcs = sum("connected (id=HC" in l for l in logs()) if up_ else 0
+    print("%s: %s | up %d min | idle %d of %d min | memory %s | headless clients connected %d of %d | %s"
+          % (st["profile"], "running" if up_ else "STOPPED (bed.py down to clear)", (time.time() - st["started"]) / 60,
+             idle_s(st) / 60, st["idle"], mem, hcs, st["hc"], st["run"]))
+
+
+def all_errors():
+    """Every script error since the start -> ({signature: count}, [new signatures])."""
+    st = state() or sys.exit("down")
+    count = {}
+    for e in parse_errors(logs()): count[e] = count.get(e, 0) + 1
+    return count, split_new(sorted(count), st["profile"])
+
+
+def errors():
+    count, new = all_errors()
+    for e, n in sorted(count.items(), key=lambda x: -x[1]): print("%4d  %s  %s" % (n, "NEW  " if e in new else "known", e))
+    print("%d different script errors since the start, %d new" % (len(count), len(new)))
+
+
+WARN = re.compile(r"requires addon|Missing addons|Cannot open|Cannot load|No entry '|Addon .* not found")
+
+
+def warnings():
+    """Load problems in the log (missing dependency, file or config entry), each once."""
+    return sorted({STAMP.sub("", l).strip()[:200] for l in logs() if WARN.search(l)})
+
+
+# ---------- packaged tests (test/scenarios)
+
+def scen(name, args, timeout=600):
+    rows, result, new = run("private _args = %s;\n" % json.dumps(args) + open("%s/scenarios/%s.sqf" % (HERE, name)).read(), timeout, name)
+    if result is None: sys.exit("scenario %s did not run: %s" % (name, "; ".join(new) or "no result"))
+    out = []
+    for t, v in rows:
+        try: out.append((t, json.loads(v)))
+        except ValueError: out.append((t, v))
+    return out, new
+
+
+def verdict(name, ok, text, **more):
+    st = state()
+    with open(st["run"] + "/verdicts.jsonl", "a") as f: f.write(json.dumps(dict(t=time.strftime("%T"), name=name, ok=ok, text=text, **more)) + "\n")
+    print("%s  %s: %s" % ("PASS" if ok else "FAIL", name, text), flush=True); return ok
+
+
+def s_drive(a):
+    """drive X1 Y1 X2 Y2 [--class C ...] [--limit S] [--one-way] [--hc] [--facing-away] [--behaviour CARELESS|SAFE|AWARE|COMBAT] [--passenger] [--max-off S]: tracked AI drives, both ways, car and truck. Behaviour AWARE unless given (a squad's driver; CARELESS keeps to roads best, COMBAT worst). Fails if it does not arrive or leaves the road for more than S seconds in one stretch (default 15; not judged in COMBAT)"""
+    import math
+    x1, y1, x2, y2 = map(float, a[:4])
+    limit = int(opt(a, "--limit", 60 + math.hypot(x2 - x1, y2 - y1) / 3))
+    legs = [("there", [x1, y1], [x2, y2])] + ([] if "--one-way" in a else [("back", [x2, y2], [x1, y1])])
+    traces, good = [], True
+    mode = opt(a, "--behaviour", "AWARE").upper(); max_off = int(opt(a, "--max-off", 15))
+    for c in opt(a, "--class", many=True) or ["C_Offroad_01_F", "C_Truck_02_transport_F"]:
+        for way, p, q in legs:
+            d = dict(scen("drive", [p, q, c, limit, "--hc" in a, "--facing-away" in a, mode, "--passenger" in a], limit + (420 if "--hc" in a else 120))[0]); r, tr = d["drive"], d["trace"]
+            off = sum(1 for t in tr if not t[5]); label = "%s %s%s" % (c, way, "" if mode == "AWARE" else " " + mode) + (" led by a passenger" if "--passenger" in a else ""); traces.append((label, tr))
+            run_off = max((len(g) for g in "".join("x" if not t[5] else " " for t in tr).split()), default=0)
+            text = "%s after %d s (%d m straight line), %d s more than 20 m from a road (longest stretch %d s), top speed %d km/h, damage %.2f, simulated on the %s" % (
+                r[0], r[1], r[2], off, run_off, max([t[4] for t in tr] or [0]), max([t[6] for t in tr] or [0]), r[5])
+            if len(r) > 8 and r[8] == "DoNotPlan" and not any(t[4] for t in tr): text += "; the driver never planned a route"
+            if r[0] != "arrived":
+                text += "; stopped at %s, %d m short; nearest things: %s; broken: %s" % (
+                    r[4], r[3], ", ".join("%s %d m" % (n[1] or n[0], n[2]) for n in d.get("near", [])[:6]) or "none", ", ".join(d.get("hit", [])) or "nothing")
+            good &= verdict("drive " + label, r[0] == "arrived" and (run_off <= max_off or mode == "COMBAT"), text, trace=tr)
+    sys.path.insert(0, REPO + "/tools"); import draw
+    st = state(); pic = "%s/drive-%s.png" % (st["run"], time.strftime("%H%M%S"))
+    draw.drive(traces, pic, "%d,%d to %d,%d" % (x1, y1, x2, y2)); print("picture:", pic)
+    with open(st["run"] + "/verdicts.jsonl", "a") as f: f.write(json.dumps(dict(t=time.strftime("%T"), name="drive picture", ok=True, text="", picture=pic)) + "\n")
+    return good
+
+
+def s_site(a):
+    """site MARKER ...: a stand-in rebel walks up to each site (campaign running); what spawned, and is anyone stuck"""
+    rows, _ = scen("site", list(a), 300); good = True
+    if rows and rows[0][0] == "nocampaign": sys.exit("no campaign is running: test/bed.py up live, then scenario campaign")
+    for _, (m, side, saved, units, veh, flags, floating, under, pos) in rows:
+        text = "held by %s, %d in its garrison list, %d soldiers and %d vehicles there, %d flag(s), at %s" % (side, saved, units, veh, flags, pos[:2])
+        if floating: text += "; in the air: %s" % floating
+        if under: text += "; under the ground: %s" % under
+        good &= verdict("site " + m, not floating and not under and (units > 0 or saved == 0), text)
+    return good
+
+
+def s_campaign(a=()):
+    """campaign: (live profile) load the copy of the live save; towns, support, money and headless clients against the save"""
+    st = state(); t0 = time.time()
+    rows, _ = scen("campaign_start", [], 900)
+    if rows[0][1] not in ("loading", "already running"): return verdict("campaign", False, rows[0][1])
+    r = dict(scen("campaign_check", [900, st["hc"]], 1300)[0])["campaign"]
+    if r == "not loaded": return verdict("campaign", False, "the campaign did not finish loading in 15 minutes")
+    towns, saved, bad, markers, unknown, money, saved_money, hcs, fps, units, veh = r
+    if rows[0][1] == "loading": st["load_s"] = round(time.time() - t0)     # a second check must not count as a load
+    st["fps"] = fps; json.dump(st, open(STATE, "w"))
+    count, new = all_errors()
+    ok = towns == saved and not bad and hcs >= st["hc"] and not new
+    verdict("campaign", ok, "loaded in %s s; towns %d (save %d); towns whose support differs from the save: %d %s; sites %d, new to the save: %s; "
+            "rebel money %s (save %s); headless clients %d of %d; %d units, %d vehicles, %d frames/s; script errors: %d different, %d new"
+            % (st.get("load_s", "?"), towns, saved, len(bad), bad[:5] or "", markers, unknown or "none", money, saved_money, hcs, st["hc"], units, veh, fps, len(count), len(new)))
+    if ok and not st.get("added") and "load_s" in st:   # what later mod checks are compared with
+        json.dump(dict(mods=st["mods"], boot_s=st["boot_s"], load_s=st["load_s"], fps=fps, errors=sorted(count), warnings=warnings(), when=time.strftime("%F %T")),
+                  open(ROOT + "/baseline-live.json", "w"))
+    return ok
+
+
+def s_soak(a):
+    """soak MINUTES: frame rate, unit count and memory every 30 s"""
+    end = time.time() + 60 * int(a[0] if a else 10); rows = []
+    while True:
+        r = scen("sample", [], 120)[0][0][1]
+        rows.append(r + [sh("docker", "stats", "--no-stream", "--format", "{{.MemUsage}}", NAME).stdout.split("/")[0].strip()])
+        if time.time() > end: break
+        time.sleep(30)
+    return verdict("soak", True, "%d samples over %s min: frames/s average %.1f, lowest %.1f; units %d to %d; memory %s to %s" % (
+        len(rows), a[0] if a else 10, sum(r[0] for r in rows) / len(rows), min(r[0] for r in rows), rows[0][2], rows[-1][2], rows[0][5], rows[-1][5]), samples=rows)
+
+
+def s_roads(a=()):
+    """roads: (map profile) this mod's roads: ground, loose ends, trees, things standing in the roadway (north.py check)"""
+    out = sh(sys.executable, REPO + "/tools/north.py", "check").stdout
+    rows = [json.loads(l[5:]) for l in out.split("\n") if l.startswith("road|")]
+    bad = [r[0] for r in rows if r[2] or r[5] or r[6] or r[7]]
+    return verdict("roads", bool(rows) and not bad, "%d points on %d roads, worst height error %.2f m; roads with a fault: %s" % (
+        sum(r[1] for r in rows), len(rows), max([r[3] for r in rows] or [0]), ", ".join(bad) or "none"), rows=rows)
+
+
+def s_routes(a):
+    """routes X1 Y1 X2 Y2 [X3 Y3 ...] [--behaviour B ...] [--max-off M]: the route the game plans for a car between every two of the places, each way, without driving: metres off the road. Fails on a stretch off the road longer than M (default 60) for SAFE or AWARE"""
+    nums = []
+    for v in a:
+        if v.startswith("--"): break
+        nums.append(float(v))
+    places = list(zip(nums[0::2], nums[1::2])); modes = [m.upper() for m in opt(a, "--behaviour", many=True)] or ["SAFE", "AWARE", "COMBAT"]
+    limit = float(opt(a, "--max-off", 60)); good, by = True, {}
+    legs = [[list(p), list(q)] for p in places for q in places if p != q]
+    rows, _ = scen("routes", [legs, modes], 60 + 20 * len(legs) * len(modes))
+    for _, (p, q, mode, length, off, worst, thin) in rows:
+        ok = bool(thin) and (worst <= limit or mode not in ("SAFE", "AWARE"))
+        text = "%d m, %d m more than 20 m from a road, longest stretch %d m" % (length, off, worst) if thin else "the game found no route"
+        good &= verdict("route %d,%d to %d,%d %s" % (*p, *q, mode), ok, text)
+        by.setdefault(mode, []).append(("%d,%d>%d,%d" % (*p, *q), [[0, x, y, 0, 0, on, 0] for x, y, on in thin]))
+    sys.path.insert(0, REPO + "/tools"); import draw
+    st = state()
+    for mode, traces in by.items():
+        pic = "%s/routes-%s-%s.png" % (st["run"], mode, time.strftime("%H%M%S")); draw.drive(traces, pic, "planned routes, " + mode); print("picture:", pic)
+        with open(st["run"] + "/verdicts.jsonl", "a") as f: f.write(json.dumps(dict(t=time.strftime("%T"), name="routes picture " + mode, ok=True, text="", picture=pic)) + "\n")
+    return good
+
+
+SCENARIOS = dict(drive=s_drive, site=s_site, campaign=s_campaign, soak=s_soak, roads=s_roads, routes=s_routes)
+
+
+def fetch(ids):
+    """Download Workshop items into the test copy only, with the server's own SteamCMD and its saved login."""
+    if running(): sys.exit("bed.py down first")
+    mount()
+    env = sh("docker", "inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", LIVE).stdout   # never printed: it holds secrets
+    user = next((l[11:] for l in env.split("\n") if l.startswith("STEAM_USER=")), "") or sys.exit("no STEAM_USER on the live server")
+    r = subprocess.run(["docker", "run", "--rm", "--user", "988:988", "--tmpfs", "/tmp:rw,exec,size=100M", "--cpuset-cpus", CORES, "-e", "STEAM_USER",
+                        "-e", "HOME=/home/container", "-e", "FEX_ROOTFS=/opt/x86-rootfs", "-e", "FEX_APP_DATA_LOCATION=/tmp/fex-data/",
+                        "-v", M + ":/home/container", "-w", "/opt/arma3", "--entrypoint", "FEX", IMAGE, "/usr/bin/python3", "-c",
+                        "import workshop; workshop.download(%r); [workshop.lowercase_dir(workshop.ARMA_DIR + '/' + workshop.WORKSHOP + m) for m in %r]" % (list(ids), list(ids))],
+                       env=dict(os.environ, STEAM_USER=user))
+    sh("sudo", "-n", "umount", M)              # as bed.py down leaves it
+    sys.exit(r.returncode)
+
+
+def modcheck(workshop, localmod, hc=0):
+    """A mod before it goes live: the live copy without it (kept as the baseline) and with it, compared."""
+    if running(): sys.exit("bed.py down first: the mod check starts its own test servers")
+    live = sh("docker", "top", LIVE, "-o", "pid,args").stdout
+    base_f = ROOT + "/baseline-live.json"; base = json.load(open(base_f)) if os.path.exists(base_f) else {}
+    if not base or '-mod="%s"' % base["mods"] not in live and "-mod=%s " % base["mods"] not in live:
+        print("no baseline for the live server's present mod list: taking one first"); up("live", hc=hc)
+        ok = s_campaign(); down("baseline")
+        if not ok: sys.exit("the live copy does not pass without the mod: fix that first")
+        base = json.load(open(base_f))
+    up("live", workshop=workshop, localmod=localmod, hc=hc)
+    ok = s_campaign(); st = state(); count, _ = all_errors()
+    new_e = split_new([e for e in count if e not in base["errors"]], "live"); new_w = [w for w in warnings() if w not in base["warnings"]]
+    missing = [w for w in new_w if re.search("requires addon|Missing addons", w)]
+    fps = st.get("fps", 0)
+    good = verdict("modcheck", not new_e and not missing and "load_s" in st and fps >= 0.8 * base["fps"],
+                   "%s. New script errors: %d. Missing dependencies: %d. Other new load warnings: %d. Start %d s (was %d), campaign load %s s (was %d), %s frames/s (was %s)."
+                   % ("OK to add" if not new_e and not missing and "load_s" in st and fps >= 0.8 * base["fps"] else "DO NOT ADD as it is",
+                      len(new_e), len(missing), len(new_w) - len(missing), st["boot_s"], base["boot_s"], st.get("load_s", "none"), base["load_s"], fps, base["fps"]),
+                   errors=new_e, warnings=new_w[:40], added=st["added"])
+    for e in new_e[:20]: print("  error:", e)
+    for w in new_w[:20]: print("  warning:", w)
+    down("mod check done"); return good
+
+
+# ---------- the report page
+
+def report(run_dir=None):
+    """report.html in the run folder (one file, pictures inside) and the list of all runs."""
+    import base64, html
+    st = state(); run_dir = run_dir or (st or sys.exit("down: bed.py report <run folder>"))["run"]
+    read = lambda f: [json.loads(l) for l in open(run_dir + "/" + f)] if os.path.exists(run_dir + "/" + f) else []
+    ver, cmds = read("verdicts.jsonl"), read("commands.jsonl"); e = html.escape
+    live_now = st and st["run"] == run_dir and running()
+    count, new = all_errors() if live_now else ({}, [])
+    if live_now: json.dump(dict(st, errors=count, new=new, warnings=warnings()), open(run_dir + "/summary.json", "w"))
+    sm = json.load(open(run_dir + "/summary.json")) if os.path.exists(run_dir + "/summary.json") else {}
+    checks = [v for v in ver if not v.get("picture")]; fails = sum(1 for v in checks if not v["ok"])
+    h = ["<!DOCTYPE html><html lang=en><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'><title>Test run %s</title>" % e(os.path.basename(run_dir)),
+         "<meta name='claude:search' content='Report of one run of a private Arma 3 test server. It lists the checks that passed or failed, speed numbers, "
+         "script errors and the commands run, with pictures of the paths test vehicles took. A dark single page of tables; a test log.'>",
+         "<style>body{font:15px/1.5 system-ui,sans-serif;max-width:1100px;margin:2em auto;padding:0 1em;background:#16181c;color:#e6e6e6}"
+         "table{border-collapse:collapse;width:100%}td,th{border-bottom:1px solid #333;padding:.35em .6em;text-align:left;vertical-align:top}"
+         ".ok{color:#5fd38a}.no{color:#ff6b5e}img{max-width:100%;border:1px solid #333}code{color:#c9d1d9}h2{margin-top:1.6em}</style>",
+         "<h1>Test run %s</h1>" % e(os.path.basename(run_dir)),
+         "<p>Private test server, profile <b>%s</b>%s. <b class=%s>%d of %d checks passed.</b> Nothing here was seen in a game: the pictures are drawn from the server's data.</p>"
+         % (e(sm.get("profile", "?")), e(", extra mods " + sm["added"].strip(";")) if sm.get("added") else "", "no" if fails else "ok", len(checks) - fails, len(checks)),
+         "<h2>Speed</h2><table><tr><th>Server start<th>Campaign load<th>Frames per second<th>Headless clients asked for</tr><tr><td>%s s<td>%s<td>%s<td>%s</tr></table>"
+         % (sm.get("boot_s", "?"), "%s s" % sm["load_s"] if "load_s" in sm else "none loaded", sm.get("fps", "see commands"), sm.get("hc", 0)),
+         "<h2>Checks</h2><table><tr><th>Time<th>Check<th>Result<th>What was found</tr>"]
+    for v in ver:
+        if v.get("picture"): continue
+        h.append("<tr><td>%s<td>%s<td class=%s>%s<td>%s</tr>" % (v["t"], e(v["name"]), "ok" if v["ok"] else "no", "pass" if v["ok"] else "FAIL", e(v["text"])))
+    h.append("</table>")
+    for v in ver:
+        if v.get("picture") and os.path.exists(v["picture"]):
+            h.append("<h2>Picture, %s</h2><img alt='paths the test vehicles took' src='data:image/png;base64,%s'>" % (v["t"], base64.b64encode(open(v["picture"], "rb").read()).decode()))
+    errs = sm.get("errors", {})
+    h.append("<h2>Script errors</h2><p>%d different since the start, <b class=%s>%d new</b> (not on the known list of this profile).</p><table><tr><th>Count<th><th>Error</tr>" % (
+        len(errs), "no" if sm.get("new") else "ok", len(sm.get("new", []))))
+    for x, n in sorted(errs.items(), key=lambda i: (i[0] not in sm.get("new", []), -i[1])):
+        h.append("<tr><td>%d<td class=%s>%s<td><code>%s</code></tr>" % (n, "no" if x in sm["new"] else "", "new" if x in sm["new"] else "known", e(x)))
+    h.append("</table><h2>Commands</h2><table><tr><th>Time<th>Script<th>Seconds<th>Frames/s before, after<th>Rows<th>New errors</tr>")
+    for c in cmds:
+        h.append("<tr><td>%s<td>%s<td>%s<td>%s<td>%s<td class=%s>%d</tr>" % (c["t"], e(c["label"]), c["seconds"], ", ".join("%.0f" % f for f in c["fps"]), c["rows"], "no" if c["new"] else "", len(c["new"])))
+    h.append("</table><p>Full output of every command: <code>out.jsonl</code> in <code>%s</code>.</p></html>" % e(run_dir))
+    open(run_dir + "/report.html", "w").write("\n".join(h))
+    rows = []
+    for d in sorted(os.listdir(ROOT + "/runs"), reverse=True):
+        f = "%s/runs/%s/verdicts.jsonl" % (ROOT, d)
+        v = [x for x in (json.loads(l) for l in open(f)) if not x.get("picture")] if os.path.exists(f) else []
+        if os.path.exists("%s/runs/%s/report.html" % (ROOT, d)):
+            rows.append("<tr><td><a href='%s/report.html'>%s</a><td>%d of %d checks passed</tr>" % (d, d, sum(1 for x in v if x["ok"]), len(v)))
+    open(ROOT + "/runs/index.html", "w").write("<!DOCTYPE html><meta charset=utf-8><title>Test runs</title><table>%s</table>" % "".join(rows))
+    print("report:", run_dir + "/report.html"); return run_dir + "/report.html"
+
+
+# ---------- self-test (no server)
+
+def selftest():
+    assert strip_comments('a = "x // y"; // c\nb = \'/* z */\'; /* d\n e */ c') == 'a = "x // y"; \nb = \'/* z */\';  c'
+    assert strip_comments('s = "a ""b"" // c"; t // d') == 's = "a ""b"" // c"; t '
+    lines = [" 8:00:01 CHRT@7|2|1|2|trace|cd", " 8:00:01 CHRT@7|1|0|1|a|x|y", " 8:00:01 CHRT@7|2|0|2|trace|ab", "CHRT@8|1|0|1|other|z"]
+    assert join_parts(lines, "7") == [("a", "x|y"), ("trace", "abcd")]
+    log = [" 8:14:22 Error in expression <ll flagX}) then {", "private _x = 1;", " 8:14:22   Error position: <flagX;", "more>",
+           " 8:14:22   Error Undefined variable in expression: flagx", " 8:14:22 File x\\nimitz\\fn_flag.sqf..., line 12", " 8:14:23 something else",
+           " 8:14:24 Error in expression <private _a = [1, 2;", "x>", " 8:14:24   Error position: <;", "x>", " 8:14:24   Error Missing ]", " 8:14:25 next"]
+    e = parse_errors(log)
+    assert e == ["Undefined variable in expression: flagx @ x\\nimitz\\fn_flag.sqf..., line 12", "Missing ] @ ;"], e
+    assert [x for x in e if not any(k in x for k in ["fn_flag.sqf"])] == [e[1]]
+    global ROOT, STATE
+    with tempfile.TemporaryDirectory() as t:     # the report writer, on a made-up run
+        ROOT, STATE = t, t + "/bed.json"; os.makedirs(t + "/runs/r1")
+        open(t + "/runs/r1/verdicts.jsonl", "w").write(json.dumps(dict(t="1", name="drive <x>", ok=False, text="disabled & stuck")) + "\n")
+        json.dump(dict(profile="map", boot_s=36, errors={"Missing ] @ ;": 2}, new=["Missing ] @ ;"]), open(t + "/runs/r1/summary.json", "w"))
+        page = open(report(t + "/runs/r1")).read()
+        assert "0 of 1 checks passed" in page and "drive &lt;x&gt;" in page and "disabled &amp; stuck" in page and ">new<" in page
+        assert "r1/report.html" in open(t + "/runs/index.html").read()
+    print("selftest ok")
+
+
+def opt(a, name, default=None, many=False):
+    if name not in a: return [] if many else default
+    vals = []
+    for v in a[a.index(name) + 1:]:
+        if v.startswith("--"): break
+        vals.append(v)
+    return vals if many else vals[0]
+
+
+if __name__ == "__main__":
+    a = sys.argv[1:]; cmd = a[0] if a else ""
+    if cmd == "up" and len(a) > 1:
+        up(a[1], "none" if "--no-mod" in a else opt(a, "--mod"), opt(a, "--bridge"), opt(a, "--workshop", many=True), int(opt(a, "--hc", 0)), int(opt(a, "--idle", 20)), opt(a, "--localmod", many=True))
+    elif cmd == "run" and len(a) > 1: cli_run(a[1:])
+    elif cmd == "scenario" and len(a) > 1 and a[1] in SCENARIOS: sys.exit(0 if SCENARIOS[a[1]](a[2:]) else 1)
+    elif cmd == "scenario": print("\n".join("  " + f.__doc__ for f in SCENARIOS.values()))
+    elif cmd == "modcheck": sys.exit(0 if modcheck(opt(a, "--workshop", many=True), opt(a, "--localmod", many=True), int(opt(a, "--hc", 0))) else 1)
+    elif cmd == "fetch" and len(a) > 1: fetch(a[1:])
+    elif cmd == "status": status()
+    elif cmd == "errors": errors()
+    elif cmd == "report": report(a[1] if len(a) > 1 else None)
+    elif cmd == "down": down()
+    elif cmd == "_watch": watch()
+    elif cmd == "selftest": selftest()
+    else: sys.exit(__doc__)

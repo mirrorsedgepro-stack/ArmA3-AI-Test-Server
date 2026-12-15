@@ -1,0 +1,8 @@
+// Inspection mission for Chernarus Redux Continued: start at the Orlinoye air base next to a
+// helicopter and a car; every change the mod makes is marked on the map and listed in the map's
+// "Map changes" pages with a link that takes you there. See test/inspect/README.md.
+class Header { gameType = Sandbox; minPlayers = 1; maxPlayers = 4; };
+onLoadName = "Chernarus Redux Continued: inspection";
+onLoadMission = "Open the map: 'Map changes' lists everything the mod adds, with a link to each place.";
+respawn = 3; respawnDelay = 3; disabledAI = 1;
+enableDebugConsole = 1;   // the host or logged-in admin only

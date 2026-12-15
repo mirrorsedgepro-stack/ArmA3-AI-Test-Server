@@ -1,0 +1,25 @@
+version=12;
+class Mission
+{
+	addOns[]={};
+	addOnsAuto[]={};
+	randomSeed=1;
+	class Intel{briefingName="chrtest";startWeather=0;forecastWeather=0;year=2020;month=6;day=15;hour=12;minute=0;};
+	class Groups
+	{
+		items=2;
+		class Item1{side="LOGIC";class Vehicles{items=1;class Item0{position[]={4610,339,10200};id=1;side="LOGIC";vehicle="Logic";leader=1;skill=0.6;};};};
+		class Item0
+		{
+			side="CIV";
+			class Vehicles
+			{
+				items=1;
+				class Item0{position[]={4600,339,10200};azimut=0;id=0;side="CIV";vehicle="C_man_1";player="PLAY CDG";leader=1;skill=0.6;};
+			};
+		};
+	};
+};
+class Intro{addOns[]={};addOnsAuto[]={};randomSeed=1;class Intel{};};
+class OutroWin{addOns[]={};addOnsAuto[]={};randomSeed=1;class Intel{};};
+class OutroLoose{addOns[]={};addOnsAuto[]={};randomSeed=1;class Intel{};};

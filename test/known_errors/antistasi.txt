@@ -1,0 +1,3 @@
+# Script errors Antistasi is known to log before a campaign starts (part of the text is enough). One per line.
+# the game's own High Command module, when a headless client joins
+A3\modules_f\HC\data\scripts\hc.sqf
