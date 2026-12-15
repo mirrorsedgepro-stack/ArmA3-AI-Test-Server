@@ -7,25 +7,50 @@ live server's process list and sees its files through a copy-on-write view
 
 ```
 test/bed.py up <profile> [--mod DIR | --no-mod] [--bridge PBO] [--workshop ID ...] [--localmod DIR ...] [--hc N] [--idle MIN]
-test/bed.py run <file.sqf> [timeout s]
+test/bed.py run <file.sqf | -> [timeout s] [--label NAME]
 test/bed.py scenario <name> [args]
 test/bed.py modcheck [--workshop ID ...] [--localmod DIR ...] [--hc N]
 test/bed.py fetch ID ...
-test/bed.py status | errors | report [run folder] | down | selftest
+test/bed.py status [--all [--json]] | doctor [--fix] | errors | report [run folder | --all] | down | selftest
 ```
+
+## Settings
+
+Python 3.11+ reads [bed.example.toml](../test/bed.example.toml) as defaults.
+Put overrides in `test/bed.toml` or point `CHR_BED_CONFIG` at a TOML file.
+Use the same work folder and live container across checkouts. Unknown keys stop startup.
+
+| Key | Purpose |
+|---|---|
+| `live`, `volume` | Container name and lower layer path. `CHR_BED_LIVE` overrides the name and `{live}` expands in the path. |
+| `work` | Parent of the slot folders, live.lock and runs.html |
+| `image`, `entrypoint`, `env`, `fetch_env` | Docker image, emulator or empty string, environment list and extra fetch variables |
+| `uid`, `gid`, `group` | Numeric container IDs and host file group |
+| `cores`, `memory`, `hc_memory` | CPU set and server and client limits |
+| `port`, `live_port`, `ignore_interfaces` | First UDP port, isolated server port and interface exclusion regex for inspect |
+| `base_mods`, `mod_folder` | Workshop ID strings and local mod directory name |
+| `mission`, `inspect_mission` | Packed mission names, including terrain suffix |
+| `log_lines` | Regex selecting startup messages |
+| `build` | Argument list such as ["/path/build.sh"]. The bed appends the destination. |
+| `roads` | Argument list such as ["python3", "/path/north.py", "check"]. Expects road followed by a pipe and a JSON array per road. |
+| `[profiles.NAME]` | Override `cfg`, `ids` and `queue_mod` per built-in profile. |
+
+A fresh slot installs missing map and Antistasi settings from `test/cfg` with
+random passwords. Existing copies remain intact. Update them if changing mission names.
+The optional map project's `tools/draw.py` adds pictures. Without it the checks still run.
+Set `roads` to enable the road check.
 
 ## Profiles
 
 | Profile | What runs | Use it for |
 |---|---|---|
-| `map` | the plain test mission (`test/mission`), CUP Terrains Core, Chernarus Redux and this checkout's build of the mod; ready in under a minute | roads, ground, locations, surveys |
+| `map` | the plain test mission (`test/mission`), CUP Terrains Core, Chernarus Redux and the optional mod; ready in under a minute | roads, ground, locations, surveys |
 | `antistasi` | Antistasi Ultimate's own mission, before a campaign is started | markers, vehicle places, the route list |
 | `live` | the live server's mod list, settings and bridge with a fresh copy of the live save; no network at all | anything that must be right on the real campaign: a mod update, a bridge change, a new Workshop mod |
 | `inspect` | `test/inspect`, open to the LAN and Tailscale on port 2402 without a password | a person with a game client looking at the map changes |
 
-- `up` builds the mod from this checkout and loads it. `--mod DIR` loads another build (a release
-  folder with `addons/` in it). `--no-mod` leaves it out: needed when designing a location
-  (`docs/LOCATIONS.md`) and for the planner's ground survey (`north.py dump`).
+- For map, antistasi and inspect, choose `--mod DIR` (a folder containing addons/),
+  `--no-mod` or a configured build command.
 - `live` runs the mod and the bridge that are installed on the live server unless `--mod` or
   `--bridge` say otherwise. Every `up live` throws away the previous copy of the save and settings.
 - `--workshop ID` adds Workshop items that are already on disk; `--localmod DIR` adds a mod folder
@@ -35,6 +60,23 @@ test/bed.py status | errors | report [run folder] | down | selftest
   changes that for one run). `down` stops it at once and unmounts the view.
 
 ## Scripts
+
+```sh
+test/bed.py run - --label units <<'E'
+["n", count allUnits] call CHRT_out;
+["verdict", ["units present", count allUnits > 0, format ["count %1", count allUnits]]] call CHRT_out;
+true
+E
+```
+
+The default label is the file name or `stdin`. Each command saves its original source
+under `scripts/001-label.sqf` and links it from the report. Avoid secrets in scripts.
+Use `["verdict", [name, boolean, text]] call CHRT_out` for each check.
+Avoid double quotes inside strings because SQF doubles them and JSON expects backslash escapes.
+A malformed verdict counts as a failure. Exit 3 means a failed check and exit 2 means no return value.
+The report distinguishes success, no result, timeout, stopped server and oversized input.
+Partial rows survive timeouts. Use `down` then `up` to stop a script that outlives its timeout.
+
 
 `bed.py run file.sqf` (and `tools/run_sqf.py`, the same thing) runs a script on the server and
 prints one line per `[tag, data] call CHRT_out`, then `done|...` with the script's last value.
@@ -50,6 +92,18 @@ prints one line per `[tag, data] call CHRT_out`, then `done|...` with the script
 How the command queue works is described in `test/mission/init.sqf`.
 
 ## Packaged tests
+
+Campaign compares saved support by town name using garrison order. New towns
+are listed separately. Missing towns and changed support still fail.
+Custom mod and bridge replacements cannot update the live baseline.
+
+Checked against [Antistasi Ultimate 0b25295](https://github.com/SilenceIsFatto/A3-Antistasi-Ultimate/tree/0b252958efd89a6c2b0acdbacbd38377cbff1887/A3A/addons/core/functions).
+`init/fn_getCityData.sqf` reads world config order, so additions can appear anywhere.
+`init/fn_initZones.sqf` appends cities to markers. `Save/fn_saveLoop.sqf` saves
+support in city order and garrison names in filtered marker order. The check uses
+the surviving town names in that saved order and rejects inconsistent lengths.
+`Save/fn_loadStat.sqf` can approximate support when the count changes. In that case
+an actual difference still fails. Verify this behavior with the deployed mod and save.
 
 `bed.py scenario` lists them. Each prints `PASS` or `FAIL` with what it found, and goes into the
 report.
@@ -95,19 +149,36 @@ Every `up` makes a run folder, `~/chr-work/test/runs/<time>-<profile>/`:
 - `out.jsonl`: the full output of every command. `commands.jsonl`, `verdicts.jsonl`: the rest.
 - `~/chr-work/test/runs/index.html` lists all runs.
 
-Pictures are drawn by `tools/draw.py` from data (heights, roads, traces). They are not views from
-the game. `tools/draw.py profile <road id> <out.png>` draws a planned road's long profile: old
-ground, new ground, road.
-
 ## More than one bed
 
-`CHR_BED_SLOT=2 test/bed.py ...` (or 3) is a second bed beside the first: its own test copy (`~/chr-work/test2`),
-container (`chrtest2`), state and run folders. Everything that calls `bed.py` (`tools/run_sqf.py`, `north.py check`,
-`layer.py`, `snow.py`) follows the variable. For work that runs at the same time, such as map checks on the `map`
-profile while a live-copy run tests a bridge build. `inspect` is slot 1 only (it binds host ports). Each bed stops
-itself when idle; stop it yourself when the test ends.
+Use any positive decimal slot without leading zeros. Slot 1 uses `test` and
+`chrtest`. Slot 7 uses `test7` and `chrtest7`. Only slot 1 supports inspect.
+One slot at a time can hold the live profile. Check `status` for its owner.
+Stopping that slot releases it. Startup can reclaim a dead holder's lock.
+
+By default each server is capped at 24 GB and each headless client at 12 GB.
+All share the CPU set and there is no combined budget. In the original trial
+four map beds used about 44 GB including the live server at about 30 FPS per bed.
+
+`status --all` shows current checks, errors, last command and resources by slot.
+Add `--json` for machine-readable data. `report --all` builds `<work>/runs.html`
+with relative links and generates missing run pages. Run `report` to refresh a current page.
+
+## After a crash or a reboot
+
+Use `doctor` to inspect state, containers, mounts, watchers and stale command markers.
+Use `doctor --fix` to clean stopped slots. It skips running servers.
+Starting a stopped slot also clears leftovers, including old headless clients.
+If unmount fails, close shells and files under merged, then retry `down`.
+The state file stays in place until unmount succeeds.
 
 ## Rules
+
+- Each slot appends and syncs `steps.log` at step start and end. Check the last
+  entry after a reset. Startup prints ten durations in seconds and stores them
+  under `steps` in `bed.json`. Capture these before stopping the bed.
+- Keep the lower layer stable. Read the [storage proposal](STORAGE.md) before using
+  a changing live volume. Stop all beds before updating game or Workshop files.
 
 - Never test on the live server. Never stop, restart or `docker exec` into the live container
   for a test.

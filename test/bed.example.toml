@@ -1,0 +1,63 @@
+# Live container name (CHR_BED_LIVE overrides this).
+live = ""
+# Overlay lower layer. {live} expands to the container name.
+volume = "/var/lib/pterodactyl/volumes/{live}"
+# Shared parent directory of slot folders.
+work = "~/chr-work"
+# Docker image for server, clients and fetch.
+image = "pterodactyl-arma3-antistasi-arm64:1"
+# Shared CPU set.
+cores = "0-4,10-14"
+# Container and installed file owner.
+uid = 988
+# Container group.
+gid = 988
+# Host group for installed files.
+group = "docker"
+# Emulator, or empty for native binaries.
+entrypoint = "FEX"
+# Container environment.
+env = ["HOME=/home/container", "FEX_ROOTFS=/opt/x86-rootfs"]
+# Additional fetch environment.
+fetch_env = ["FEX_APP_DATA_LOCATION=/tmp/fex-data/"]
+# Server memory limit.
+memory = "24g"
+# Per-client memory limit.
+hc_memory = "12g"
+# First of four UDP ports.
+port = 2402
+# Isolated live copy port.
+live_port = 2412
+# Workshop IDs for non-live profiles.
+base_mods = ["583496184", "1128256978"]
+# Mod directory name.
+mod_folder = "@chr_continued"
+# Packed map mission name.
+mission = "chrtest.chernarusredux"
+# Packed inspection mission name.
+inspect_mission = "chr_inspect.chernarusredux"
+# Startup log filter.
+log_lines = 'chr_continued\|north\|ground|antistasi markers|A3GM\|installed|chr_continued\|antistasi\|places'
+# Ignore virtual interfaces for inspect.
+ignore_interfaces = "(br-|docker|pterodactyl|veth)"
+# Build arguments, destination appended.
+build = []
+# Road checker arguments, including subcommand.
+roads = []
+# Per profile: server config, extra Workshop IDs, load queue as a mod.
+[profiles.map]
+cfg = "chrtest_server.cfg"
+ids = []
+queue_mod = false
+[profiles.antistasi]
+cfg = "chrant_server.cfg"
+ids = ["450814997", "3020755032"]
+queue_mod = true
+[profiles.inspect]
+cfg = "chrinspect_server.cfg"
+ids = ["450814997"]
+queue_mod = true
+[profiles.live]
+cfg = "test_main.cfg"
+ids = []
+queue_mod = true
