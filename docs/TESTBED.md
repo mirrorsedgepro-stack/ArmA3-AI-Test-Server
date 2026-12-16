@@ -133,7 +133,19 @@ container (`chrtest2`), state and run folders. Everything that calls `bed.py` (`
 profile while a live-copy run tests a bridge build. `inspect` is slot 1 only (it binds host ports). Each bed stops
 itself when idle; stop it yourself when the test ends.
 
+## After a crash or a reboot
+
+Run `test/bed.py doctor` to list each slot's state, containers, mount, stale commands
+and watcher. Add `--fix` to clean inactive slots. Startup also clears stale state.
+The append-only steps.log in each slot records container removal, mount changes and
+upper-layer cleanup. If unmount fails, leave the merged folder in any open terminal,
+close files and retry down. State remains available until the unmount succeeds.
+
 ## Rules
+
+Only one slot may run the live profile. The shared live.lock records its slot, container
+and start time. Use status from any slot to find the holder and down on that slot to release it.
+
 
 - Never test on the live server. Never stop, restart or `docker exec` into the live container
   for a test.
