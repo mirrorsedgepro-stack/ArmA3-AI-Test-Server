@@ -14,7 +14,7 @@ test/bed.py errors
 test/bed.py down
 ```
 
-`docs/TESTBED.md` is the manual. Several beds can run side by side with `CHR_BED_SLOT=2` (or 3).
+`docs/TESTBED.md` is the manual. Several beds can run side by side with `CHR_BED_SLOT=2` (or any positive integer without leading zeros).
 
 ## What it expects
 

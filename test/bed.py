@@ -2,11 +2,11 @@
 """The private test bed: one command for every test setup of the Arma server. Never the live one.
 
   bed.py up <profile> [--mod DIR | --no-mod] [--bridge PBO] [--workshop ID ...] [--localmod DIR ...] [--hc N] [--idle MIN]
-  bed.py run <file.sqf> [timeout s]      run a script, print what it reports ([tag, data] call CHRT_out)
+  bed.py run <file.sqf | -> [timeout s] [--label NAME]      run a script, print what it reports ([tag, data] call CHRT_out)
   bed.py scenario <name> [args]          a packaged test from test/scenarios (bed.py scenario lists them)
   bed.py modcheck [--workshop ID ...] [--localmod DIR ...] [--hc N]    is a mod safe to add? (starts and stops its own servers)
   bed.py fetch ID ...                    download Workshop items into the test copy only
-  bed.py status | errors | report [run folder] | down | selftest
+  bed.py status [--all [--json]] | errors | report [run folder | --all] | down | selftest
 
 Profiles:
   map        plain test mission (test/mission), map mods only; the mod is built from this checkout
@@ -16,15 +16,19 @@ Profiles:
 
 It stops itself after --idle minutes (default 20) without a command. docs/TESTBED.md has the rest.
 """
-import shutil, datetime, fcntl, json, os, re, secrets, subprocess, sys, tempfile, time
+import shutil, datetime, json, os, re, secrets, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__)); REPO = os.path.dirname(HERE)
 LIVE = os.environ.get("CHR_BED_LIVE") or sys.exit("set CHR_BED_LIVE to the live server's container name (its Pterodactyl id)")   # read its process list, nothing else
 VOL = "/var/lib/pterodactyl/volumes/" + LIVE     # its files, seen only through the overlay below
-# A second or third bed beside the first, for work that runs at the same time: CHR_BED_SLOT=2 test/bed.py ...
+# Another bed beside the first, for work that runs at the same time: CHR_BED_SLOT=2 test/bed.py ...
 # Each slot has its own test copy, container, state and runs; every tool that calls bed.py follows the variable.
+def valid_slot(value):
+    return re.fullmatch("[1-9][0-9]*", value) is not None
+
+
 SLOT = os.environ.get("CHR_BED_SLOT", "1")
-if SLOT not in ("1", "2", "3"): sys.exit("CHR_BED_SLOT must be 1, 2 or 3")
+if not valid_slot(SLOT): sys.exit("CHR_BED_SLOT must be a positive integer without leading zeros")
 _S = "" if SLOT == "1" else SLOT
 ROOT = os.path.expanduser("~/chr-work/test" + _S); M = ROOT + "/merged"; Q = M + "/chrtest/q"; STATE = ROOT + "/bed.json"
 NAME = "chrtest" + _S; IMAGE = "pterodactyl-arma3-antistasi-arm64:1"
@@ -232,11 +236,12 @@ def down(why="asked"):
     print("down (%s): stopped %s" % (why, ", ".join(names) or "nothing"))
 
 
-def idle_s(st):
+def idle_s(st, root=None):
     """Seconds since the last command ended; 0 while one runs."""
-    for f in os.listdir(ROOT):
+    root = root or ROOT
+    for f in os.listdir(root):
         if f.startswith("busy.") and os.path.exists("/proc/" + f[5:]): return 0
-    last = os.path.getmtime(ROOT + "/last") if os.path.exists(ROOT + "/last") else 0
+    last = os.path.getmtime(root + "/last") if os.path.exists(root + "/last") else 0
     return time.time() - max(last, st["started"] + st.get("boot_s", 0))
 
 
@@ -307,13 +312,58 @@ def split_new(errors, profile):
     k = known(profile); return [e for e in errors if not any(x in e for x in k)]
 
 
+def clean_label(label):
+    return re.sub("[^A-Za-z0-9._-]", "_", label)[:60] or "script"
+
+
+def save_script(folder, code, label):
+    import fcntl
+    os.makedirs(folder + "/scripts", exist_ok=True)
+    with open(folder + "/scripts/.lock", "a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        numbers = [int(m[1]) for f in os.listdir(folder + "/scripts") if (m := re.match(r"^([0-9]+)-", f))]
+        n = max(max(numbers, default=0), len(records(folder, "commands"))) + 1
+        path = "scripts/%03d-%s.sqf" % (n, clean_label(label))
+        with open(folder + "/" + path, "x", encoding="utf8", newline="") as f: f.write(code)
+        return path
+
+
+def parse_verdict(raw):
+    try:
+        name, ok, text = json.loads(raw)
+        if isinstance(name, str) and isinstance(ok, bool) and isinstance(text, str):
+            return name, ok, text
+    except (TypeError, ValueError):
+        pass
+    return "malformed verdict", False, raw
+
+
+def record_command(st, label, script, tok, t0, lines, started, outcome, result=None):
+    rows = join_parts(lines, tok)
+    fps = [float(v) for t, v in rows if t == "__fps" and "<part lost>" not in v]
+    rows = [r for r in rows if r[0] != "__fps"]
+    errors = parse_errors(lines); new = split_new(errors, st["profile"])
+    rec = dict(t=time.strftime("%H:%M:%S"), label=label, seconds=round(time.time() - t0), fps=fps,
+               rows=len(rows), errors=errors, new=new, result=result, script=script, started=started, outcome=outcome)
+    with open(st["run"] + "/commands.jsonl", "a") as f: f.write(json.dumps(rec) + "\n")
+    with open(st["run"] + "/out.jsonl", "a") as f: f.write(json.dumps(dict(label=label, rows=rows)) + "\n")
+    # Packaged scenarios produce their verdicts in Python and must not emit this tag too.
+    for tag, raw in rows:
+        if tag == "verdict": verdict(*parse_verdict(raw))
+    return rows, result, new
+
+
 def run(code, timeout=600, label="script"):
     """Run SQF on the test server -> (rows [(tag, text)], result text or None, new script errors during the run)."""
+    import fcntl
     st = state()
     if not st or not running(): sys.exit("the test bed is not up: test/bed.py up <profile>")
     tok = "%d-%d" % (os.getpid(), time.time() * 1000 % 10**9); rid = "//ID " + tok
     body = (rid + "\n" + PRE.replace("TOK", tok) + strip_comments(code).replace("call CHRT_out", "call _chrtOut") + POST).encode()
-    if len(body) > SIZE: sys.exit("script too long for one command file; split it")
+    script = save_script(st["run"], code, label)
+    if len(body) > SIZE:
+        record_command(st, label, script, tok, time.time(), [], False, "too long")
+        sys.exit("script too long for one command file; split it")
     boot = [l for l in logs("-t") if "CHRT|boot|" in l] or sys.exit("the test server has not booted (no CHRT|boot line)")
     boot_t = datetime.datetime.fromisoformat(boot[-1].split()[0][:26].rstrip("Z")).replace(tzinfo=datetime.timezone.utc).timestamp()
     busy = "%s/busy.%d" % (ROOT, os.getpid()); open(busy, "w").close()
@@ -331,32 +381,119 @@ def run(code, timeout=600, label="script"):
             a = next((i for i, l in enumerate(lines) if "CHRT|start|" in l and rid in l), None)
             b = next((i for i, l in enumerate(lines) if "CHRT|done|" in l and rid in l), None)
             if b is not None: break
-            if time.time() - t0 > timeout: sys.exit("timeout: no CHRT|done line after %d s (%s)" % (timeout, label))
-            if not running(): sys.exit("the test server stopped during the run")
+            stopped = not running()
+            if time.time() - t0 > timeout or stopped:
+                record_command(st, label, script, tok, t0, lines[a:] if a is not None else [],
+                               a is not None, "server stopped" if stopped else "timeout")
+                if stopped: sys.exit("the test server stopped during the run")
+                print("The script may still be running on the server. Use down then up to clear it.", file=sys.stderr)
+                sys.exit("timeout: no CHRT|done line after %d s (%s)" % (timeout, label))
     finally:
         os.unlink(busy); open(ROOT + "/last", "w").close()
-    rows = join_parts(lines[a:b + 1], tok)
-    fps = [float(v) for t, v in rows if t == "__fps"]; rows = [r for r in rows if r[0] != "__fps"]
     done = lines[b][lines[b].index("CHRT|done|") + 10:]
     result = None if done.endswith(',"nil"]') else done
-    errors = parse_errors(lines[a:b + 1]); new = split_new(errors, st["profile"])
-    rec = dict(t=time.strftime("%T"), label=label, seconds=round(time.time() - t0), fps=fps, rows=len(rows), errors=errors, new=new, result=result)
-    with open(st["run"] + "/commands.jsonl", "a") as f: f.write(json.dumps(rec) + "\n")
-    with open(st["run"] + "/out.jsonl", "a") as f: f.write(json.dumps(dict(label=label, rows=rows)) + "\n")
-    return rows, result, new
+    return record_command(st, label, script, tok, t0, lines[a:b + 1], a is not None,
+                          "no result" if result is None else "ok", result)
 
 
 def cli_run(argv):
-    src, timeout = argv[0], int(argv[1]) if len(argv) > 1 else 600
-    rows, result, new = run(open(src).read(), timeout, os.path.basename(src))
+    src = argv[0]
+    timeout = int(argv[1]) if len(argv) > 1 and argv[1] != "--label" else 600
+    label = opt(argv, "--label", "stdin" if src == "-" else os.path.basename(src))
+    if src == "-": code = sys.stdin.read()
+    else:
+        with open(src, encoding="utf8", newline="") as f: code = f.read()
+    rows, result, new = run(code, timeout, label)
     for tag, text in rows: print("%s|%s" % (tag, text))
     for e in new: print("ERROR:", e, file=sys.stderr)
     if result is None:                         # a script that does not compile ends like this, silently
         print("the script returned nothing: it did not compile, or it ended without a value", file=sys.stderr); sys.exit(2)
     print("done|" + result)
+    if any(tag == "verdict" and not parse_verdict(raw)[1] for tag, raw in rows): sys.exit(3)
 
 
 # ---------- status, errors
+
+def slots(work):
+    out = []
+    for entry in os.scandir(work):
+        if not entry.is_dir(follow_symlinks=False) or not entry.name.startswith("test"): continue
+        suffix = entry.name[4:]
+        if not suffix or (valid_slot(suffix) and suffix != "1"):
+            out.append((int(suffix or "1"), entry.path, "chrtest" + suffix))
+    return sorted(out)
+
+
+def records(folder, name):
+    try:
+        with open(os.path.join(folder, name + ".jsonl")) as f:
+            return [json.loads(line) for line in f if line.strip()]
+    except FileNotFoundError:
+        return []
+
+
+def totals(folder):
+    checks = [v for v in records(folder, "verdicts") if not v.get("picture")]
+    cmds = records(folder, "commands")
+    passed = sum(bool(v["ok"]) for v in checks)
+    return passed, len(checks) - passed, cmds, sum(bool(c["new"]) for c in cmds)
+
+
+def slot_rows(work, active, memory):
+    for number, root, name in slots(work):
+        try:
+            with open(root + "/bed.json") as f: st = json.load(f)
+        except FileNotFoundError:
+            st = {}
+        row = dict(slot=number, state="up" if name in active else "STOPPED" if st else "down",
+                   profile=st.get("profile"), minutes=None, idle=None, limit=st.get("idle"),
+                   memory=memory.get(name), last=None, passed=0, failed=0, new_errors=0)
+        if st:
+            passed, failed, cmds, new = totals(st["run"])
+            row.update(minutes=int((time.time() - st["started"]) / 60), idle=int(idle_s(st, root) / 60),
+                       passed=passed, failed=failed, new_errors=new)
+            if cmds: row["last"] = {k: cmds[-1][k] for k in ("t", "label", "seconds")}
+        yield row
+
+
+def status_all(work, as_json):
+    names = sh("docker", "ps", "--format", "{{.Names}}", check=True).stdout.splitlines()
+    active = [name for _, _, name in slots(work) if name in names]
+    memory = {}
+    if active:
+        stats = sh("docker", "stats", "--no-stream", "--format", "{{.Name}}|{{.MemUsage}}", *active)
+        memory = dict(line.split("|", 1) for line in stats.stdout.splitlines() if "|" in line)
+    rows = list(slot_rows(work, active, memory))
+    if as_json: return print(json.dumps(rows))
+    for r in rows:
+        last = "{t} {label} {seconds}s".format(**r["last"]) if r["last"] else "-"
+        print(("{slot} {state} {profile} | up {minutes} min | idle {idle}/{limit} | {memory} | "
+               "{last} | passed {passed} failed {failed} | commands with new errors {new_errors}")
+              .format(**dict({k: "-" if v is None else v for k, v in r.items()}, last=last)))
+
+
+def report_all(work):
+    import html
+    from urllib.parse import quote
+    runs = []
+    for number, root, _ in slots(work):
+        if not os.path.isdir(root + "/runs"): continue
+        for entry in os.scandir(root + "/runs"):
+            if entry.is_dir(follow_symlinks=False) and re.fullmatch(r"\d{8}-\d{6}-.+", entry.name):
+                runs.append((entry.name, number, entry.path))
+    with open(os.path.join(work, "runs.html"), "w", encoding="utf8") as f:
+        f.write("<!doctype html><meta charset=utf-8><title>All runs</title><table><tr><th>Time<th>Slot"
+                "<th>Profile<th>Passed<th>Commands<th>Commands with new errors<th>Report</tr>")
+        for name, number, folder in sorted(runs, reverse=True):
+            page = os.path.join(folder, "report.html")
+            if not os.path.exists(page): report(folder)
+            link = quote(os.path.relpath(page, work).replace(os.sep, "/"))
+            passed, failed, cmds, new = totals(folder)
+            f.write('<tr><td>%s<td>%d<td>%s<td>%d of %d<td>%d<td>%d<td><a href="%s">Open</a></tr>'
+                    % (name[:15], number, html.escape(name[16:]), passed, passed + failed, len(cmds), new, link))
+        f.write("</table>")
+    print("report:", os.path.join(work, "runs.html"))
+
 
 def status():
     st = state()
@@ -405,7 +542,7 @@ def scen(name, args, timeout=600):
 
 def verdict(name, ok, text, **more):
     st = state()
-    with open(st["run"] + "/verdicts.jsonl", "a") as f: f.write(json.dumps(dict(t=time.strftime("%T"), name=name, ok=ok, text=text, **more)) + "\n")
+    with open(st["run"] + "/verdicts.jsonl", "a") as f: f.write(json.dumps(dict(t=time.strftime("%H:%M:%S"), name=name, ok=ok, text=text, **more)) + "\n")
     print("%s  %s: %s" % ("PASS" if ok else "FAIL", name, text), flush=True); return ok
 
 
@@ -432,7 +569,7 @@ def s_drive(a):
     sys.path.insert(0, REPO + "/tools"); import draw
     st = state(); pic = "%s/drive-%s.png" % (st["run"], time.strftime("%H%M%S"))
     draw.drive(traces, pic, "%d,%d to %d,%d" % (x1, y1, x2, y2)); print("picture:", pic)
-    with open(st["run"] + "/verdicts.jsonl", "a") as f: f.write(json.dumps(dict(t=time.strftime("%T"), name="drive picture", ok=True, text="", picture=pic)) + "\n")
+    with open(st["run"] + "/verdicts.jsonl", "a") as f: f.write(json.dumps(dict(t=time.strftime("%H:%M:%S"), name="drive picture", ok=True, text="", picture=pic)) + "\n")
     return good
 
 
@@ -509,7 +646,7 @@ def s_routes(a):
     st = state()
     for mode, traces in by.items():
         pic = "%s/routes-%s-%s.png" % (st["run"], mode, time.strftime("%H%M%S")); draw.drive(traces, pic, "planned routes, " + mode); print("picture:", pic)
-        with open(st["run"] + "/verdicts.jsonl", "a") as f: f.write(json.dumps(dict(t=time.strftime("%T"), name="routes picture " + mode, ok=True, text="", picture=pic)) + "\n")
+        with open(st["run"] + "/verdicts.jsonl", "a") as f: f.write(json.dumps(dict(t=time.strftime("%H:%M:%S"), name="routes picture " + mode, ok=True, text="", picture=pic)) + "\n")
     return good
 
 
@@ -593,18 +730,22 @@ def report(run_dir=None):
         len(errs), "no" if sm.get("new") else "ok", len(sm.get("new", []))))
     for x, n in sorted(errs.items(), key=lambda i: (i[0] not in sm.get("new", []), -i[1])):
         h.append("<tr><td>%d<td class=%s>%s<td><code>%s</code></tr>" % (n, "no" if x in sm["new"] else "", "new" if x in sm["new"] else "known", e(x)))
-    h.append("</table><h2>Commands</h2><table><tr><th>Time<th>Script<th>Seconds<th>Frames/s before, after<th>Rows<th>New errors</tr>")
+    h.append("</table><h2>Commands</h2><table><tr><th>Time<th>Script<th>Outcome<th>Seconds<th>Frames/s before, after<th>Rows<th>New errors</tr>")
     for c in cmds:
-        h.append("<tr><td>%s<td>%s<td>%s<td>%s<td>%s<td class=%s>%d</tr>" % (c["t"], e(c["label"]), c["seconds"], ", ".join("%.0f" % f for f in c["fps"]), c["rows"], "no" if c["new"] else "", len(c["new"])))
+        link = e(c["label"])
+        if c.get("script"): link = '<a href="%s">%s</a>' % (e(c["script"]), link)
+        outcome = c.get("outcome", "no result" if c.get("result") is None else "ok")
+        h.append("<tr><td>%s<td>%s<td class=%s>%s<td>%s<td>%s<td>%s<td class=%s>%d</tr>" % (c["t"], link, "no" if outcome != "ok" else "", e(outcome), c["seconds"], ", ".join("%.0f" % f for f in c["fps"]), c["rows"], "no" if c["new"] else "", len(c["new"])))
     h.append("</table><p>Full output of every command: <code>out.jsonl</code> in <code>%s</code>.</p></html>" % e(run_dir))
     open(run_dir + "/report.html", "w").write("\n".join(h))
+    parent = os.path.dirname(os.path.normpath(run_dir))
     rows = []
-    for d in sorted(os.listdir(ROOT + "/runs"), reverse=True):
-        f = "%s/runs/%s/verdicts.jsonl" % (ROOT, d)
+    for d in sorted(os.listdir(parent), reverse=True):
+        f = "%s/%s/verdicts.jsonl" % (parent, d)
         v = [x for x in (json.loads(l) for l in open(f)) if not x.get("picture")] if os.path.exists(f) else []
-        if os.path.exists("%s/runs/%s/report.html" % (ROOT, d)):
+        if os.path.exists("%s/%s/report.html" % (parent, d)):
             rows.append("<tr><td><a href='%s/report.html'>%s</a><td>%d of %d checks passed</tr>" % (d, d, sum(1 for x in v if x["ok"]), len(v)))
-    open(ROOT + "/runs/index.html", "w").write("<!DOCTYPE html><meta charset=utf-8><title>Test runs</title><table>%s</table>" % "".join(rows))
+    open(parent + "/index.html", "w").write("<!DOCTYPE html><meta charset=utf-8><title>Test runs</title><table>%s</table>" % "".join(rows))
     print("report:", run_dir + "/report.html"); return run_dir + "/report.html"
 
 
@@ -629,6 +770,32 @@ def selftest():
         page = open(report(t + "/runs/r1")).read()
         assert "0 of 1 checks passed" in page and "drive &lt;x&gt;" in page and "disabled &amp; stuck" in page and ">new<" in page
         assert "r1/report.html" in open(t + "/runs/index.html").read()
+    # Offline cases
+    assert all(valid_slot(x) for x in ("1", "7", "10", "101"))
+    assert not any(valid_slot(x) for x in ("", "0", "01", "-1", "2a", "../x", "1.", "Ù¡"))
+    assert clean_label("../x") == ".._x" and clean_label("a b") == "a_b" and len(clean_label("x"*80)) == 60
+    assert parse_verdict('["test",true,"ok"]') == ("test", True, "ok")
+    assert parse_verdict('["test",false,"bad"]') == ("test", False, "bad")
+    for raw in ("bad", '["test","false","bad"]', "[]"):
+        assert parse_verdict(raw) == ("malformed verdict", False, raw)
+    with tempfile.TemporaryDirectory() as work:
+        STATE = work + "/missing"
+        for slot in ("test10", "test"):
+            folder = work + "/" + slot + "/runs/20261216-140000-map"
+            os.makedirs(folder)
+            st = dict(started=time.time(), profile="map", idle=20, run=folder)
+            json.dump(st, open(work + "/" + slot + "/bed.json", "w"))
+            record_command(st, "x", "scripts/001-x.sqf", "7", time.time(), ["CHRT@7|1|0|1|a|x"], True, "timeout")
+            assert records(folder, "commands")[0]["started"] and records(folder, "out")[0]["rows"] == [["a", "x"]]
+        rows = list(slot_rows(work, ["chrtest"], {"chrtest": "1GB"}))
+        assert [(r["slot"], r["state"]) for r in rows] == [(1, "up"), (10, "STOPPED")]
+        assert rows[0]["last"]["label"] == "x" and rows[0]["memory"] == "1GB"
+        report_all(work)
+        page = open(work + "/runs.html").read()
+        for slot in ("test", "test10"):
+            path = slot + "/runs/20261216-140000-map/report.html"
+            assert path in page and "timeout" in open(work + "/" + path).read()
+
     print("selftest ok")
 
 
@@ -650,6 +817,8 @@ if __name__ == "__main__":
     elif cmd == "scenario": print("\n".join("  " + f.__doc__ for f in SCENARIOS.values()))
     elif cmd == "modcheck": sys.exit(0 if modcheck(opt(a, "--workshop", many=True), opt(a, "--localmod", many=True), int(opt(a, "--hc", 0))) else 1)
     elif cmd == "fetch" and len(a) > 1: fetch(a[1:])
+    elif cmd == "status" and "--all" in a: status_all(os.path.dirname(ROOT), "--json" in a)
+    elif cmd == "report" and "--all" in a: report_all(os.path.dirname(ROOT))
     elif cmd == "status": status()
     elif cmd == "errors": errors()
     elif cmd == "report": report(a[1] if len(a) > 1 else None)
