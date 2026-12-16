@@ -19,10 +19,61 @@ It stops itself after --idle minutes (default 20) without a command. docs/TESTBE
 import shutil, datetime, json, os, re, secrets, subprocess, sys, tempfile, time
 
 HERE = os.path.dirname(os.path.abspath(__file__)); REPO = os.path.dirname(HERE)
-LIVE = os.environ.get("CHR_BED_LIVE") or sys.exit("set CHR_BED_LIVE to the live server's container name (its Pterodactyl id)")   # read its process list, nothing else
-VOL = "/var/lib/pterodactyl/volumes/" + LIVE     # its files, seen only through the overlay below
-# Another bed beside the first, for work that runs at the same time: CHR_BED_SLOT=2 test/bed.py ...
-# Each slot has its own test copy, container, state and runs; every tool that calls bed.py follows the variable.
+import tomllib
+
+DEFAULTS = dict(
+    live="", volume="/var/lib/pterodactyl/volumes/{live}", work="~/chr-work", prefix="chrtest",
+    image="pterodactyl-arma3-antistasi-arm64:1", cores="0-4,10-14", uid=988, gid=988, group="docker",
+    entrypoint="FEX", env=["FEX_ROOTFS=/opt/x86-rootfs"], memory="24g", hc_memory="12g",
+    port=2402, live_port=2412, workshop="steamapps/workshop/content/107410",
+    base_mods=["583496184", "1128256978"], mod_folder="@chr_continued", mission="chrtest.chernarusredux",
+    inspect_mission="chr_inspect.chernarusredux", bridge="servermods/@a3gm", framework="servermods/@a3kf",
+    live_config="configs/main.cfg", basic="configs/basic.cfg", profiles_path="configs/profiles",
+    live_name="antistasi_server", build=[], roads=[],
+    log_lines=r"chr_continued\|north\|ground|antistasi markers|A3GM\|installed|chr_continued\|antistasi\|places",
+    profiles={
+        "map": dict(cfg="chrtest_server.cfg", ids=[], queue_mod=False),
+        "antistasi": dict(cfg="chrant_server.cfg", ids=["450814997", "3020755032"], queue_mod=True),
+        "inspect": dict(cfg="chrinspect_server.cfg", ids=["450814997"], queue_mod=True),
+        "live": dict(cfg="test_main.cfg", ids=[], queue_mod=True),
+    })
+
+
+def settings(data, defaults=DEFAULTS, prefix=""):
+    result = defaults.copy()
+    for key, value in data.items():
+        if key not in defaults: sys.exit("unknown setting: " + prefix + key)
+        if type(value) is not type(defaults[key]) or (isinstance(value, list) and not all(isinstance(x, str) for x in value)):
+            sys.exit("wrong type for " + prefix + key)
+        if key in ("port", "live_port") and not 1 <= value <= 65532: sys.exit("invalid port: " + key)
+        if key in ("cfg", "mission", "inspect_mission", "mod_folder", "prefix") and not re.fullmatch(r"[\w@-][\w@.-]*", value):
+            sys.exit("invalid name for " + prefix + key)
+        if key in ("bridge", "framework", "basic", "live_config", "workshop", "profiles_path"):
+            if not value or value.startswith("/") or ".." in value.split("/"): sys.exit("invalid path for " + key)
+        result[key] = settings(value, defaults[key], prefix + key + ".") if isinstance(value, dict) else value
+    return result
+
+
+def config():
+    path = os.environ.get("CHR_BED_CONFIG", HERE + "/bed.toml")
+    if not os.path.exists(path) and "CHR_BED_CONFIG" not in os.environ: return DEFAULTS
+    try:
+        with open(path, "rb") as f: return settings(tomllib.load(f))
+    except (OSError, tomllib.TOMLDecodeError) as e: sys.exit(str(e))
+
+
+C = config()
+LIVE = os.environ.get("CHR_BED_LIVE", C["live"]) or sys.exit("set CHR_BED_LIVE or live in bed.toml")
+if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_.-]*", LIVE): sys.exit("invalid live container name")
+VOL = os.path.abspath(os.path.expanduser(C["volume"].replace("{live}", LIVE)))
+UID, GROUP = str(C["uid"]), C["group"]
+USER = "%s:%s" % (UID, C["gid"])
+OWNER = UID + ":" + GROUP
+RUNTIME = ["-e", "HOME=/home/container"] + [arg for var in C["env"] for arg in ("-e", var)]
+RUNTIME += ["--entrypoint", C["entrypoint"]]
+PROFILES = C["profiles"]
+
+
 def valid_slot(value):
     return re.fullmatch("[1-9][0-9]*", value) is not None
 
@@ -30,17 +81,13 @@ def valid_slot(value):
 SLOT = os.environ.get("CHR_BED_SLOT", "1")
 if not valid_slot(SLOT): sys.exit("CHR_BED_SLOT must be a positive integer without leading zeros")
 _S = "" if SLOT == "1" else SLOT
-ROOT = os.path.expanduser("~/chr-work/test" + _S); M = ROOT + "/merged"; Q = M + "/chrtest/q"; STATE = ROOT + "/bed.json"
-NAME = "chrtest" + _S; IMAGE = "pterodactyl-arma3-antistasi-arm64:1"
-CORES = "0-4,10-14"                              # the efficiency cores; the live server owns 5-9,15-19
-W = "steamapps/workshop/content/107410"
+ROOT = os.path.join(os.path.realpath(os.path.expanduser(C["work"])), "test" + _S); M = ROOT + "/merged"; Q = M + "/chrtest/q"; STATE = ROOT + "/bed.json"
+NAME = C["prefix"] + _S; IMAGE = C["image"]
+if os.path.commonpath([os.path.realpath(VOL), os.path.realpath(ROOT)]) in (os.path.realpath(VOL), os.path.realpath(ROOT)):
+    sys.exit("test and live folders must be separate")
+CORES = C["cores"]
+W = C["workshop"]
 SIZE, FILES, TICK = 262144, 20000, 2             # command queue, must match test/mission/init.sqf
-PROFILES = {
-    "map": dict(cfg="chrtest_server.cfg", ids=[], queue_mod=False),
-    "antistasi": dict(cfg="chrant_server.cfg", ids=["450814997", "3020755032"], queue_mod=True),   # CBA, Antistasi Ultimate
-    "inspect": dict(cfg="chrinspect_server.cfg", ids=["450814997"], queue_mod=True),               # CBA: see issue #30
-    "live": dict(cfg="test_main.cfg", queue_mod=True),
-}
 # diag_log cuts a line at about 1,000 characters: long values go out in numbered parts and are joined here
 PRE = '''private _chrtOut = {
 	params ["_t", "_v"];
@@ -85,7 +132,7 @@ def state():
 
 
 def install(src, dst, mode="644"):
-    sudo("install", "-D", "-o", "988", "-g", "docker", "-m", mode, src, dst)
+    sudo("install", "-D", "-o", UID, "-g", GROUP, "-m", mode, src, dst)
 
 
 def pack(srcdirs, dst, prefix):
@@ -244,7 +291,7 @@ def mount():
     for d in ("upper", "work", "merged", "runs"): os.makedirs(ROOT + "/" + d, exist_ok=True)      # a new slot starts empty
     if M not in mounted() and not os.path.ismount(M):
         step("mount", lambda: sudo("mount", "-t", "overlay", "overlay", "-o", "lowerdir=%s,upperdir=%s/upper,workdir=%s/work" % (VOL, ROOT, ROOT), M))
-        sudo("chown", "988:docker", M)
+        sudo("chown", OWNER, M)
 
 
 def lifecycle(fn):
@@ -255,13 +302,31 @@ def lifecycle(fn):
     return wrapped
 
 
+def up(profile, mod=None, *args, **kwargs):
+    if profile in PROFILES and profile != "live" and not mod and not C["build"]:
+        sys.exit("give --mod DIR or --no-mod (no build command is set)")
+    return start(profile, mod, *args, **kwargs)
+
+
+def timer(times, clock=time.monotonic):
+    previous = clock()
+    def mark(name):
+        nonlocal previous
+        now = clock()
+        times[name] = round(now - previous, 3)
+        previous = now
+    return mark
+
+
 @lifecycle
-def up(profile, mod=None, bridge=None, workshop=(), hc=0, idle=20, localmod=()):
+def start(profile, mod=None, bridge=None, workshop=(), hc=0, idle=20, localmod=()):
+    times = {}; mark = timer(times)
     p = PROFILES.get(profile) or sys.exit("profile: one of " + ", ".join(PROFILES))
     if running(): sys.exit("a test server is already up (bed.py status); one at a time: bed.py down first")
     if profile == "inspect" and SLOT != "1": sys.exit("inspect binds host ports: slot 1 only")
     if hc and profile == "map": sys.exit("the plain test mission has no headless client slot: use antistasi, live or inspect")
     live = profile == "live"; no_mod = mod == "none"
+    override = bool(mod or bridge)
     if live:
         top = [l for l in sh("docker", "top", LIVE, "-o", "pid,args").stdout.split("\n") if "arma3server_x64" in l and "-client" not in l]
         found = re.search(r'-mod="([^"]*)"', top[0]) if top else None
@@ -270,6 +335,7 @@ def up(profile, mod=None, bridge=None, workshop=(), hc=0, idle=20, localmod=()):
     if live: locked(LOCK + ".guard", take_live, LOCK, lambda n: containers().get(n) in ("running", "paused", "restarting"))
     if os.path.exists(STATE): print("clearing stale slot", SLOT)
     clear_containers()
+    mark("remove")
     if os.path.exists(STATE):
         unmount()
         os.unlink(STATE)
@@ -280,17 +346,23 @@ def up(profile, mod=None, bridge=None, workshop=(), hc=0, idle=20, localmod=()):
     if live: unmount()
     if live: step("delete upper overrides", lambda: sudo("rm", "-rf", *(ROOT + "/upper/" + d for d in ("configs", "servermods", "mods"))))
     mount()
+    mark("mount")
 
-    for f in ("chrtest_server.cfg", "chrant_server.cfg"):      # the two fixed test configs live in slot 1's test copy
-        if SLOT != "1" and not os.path.exists(M + "/" + f): sudo("cp", "-p", os.path.expanduser("~/chr-work/test/upper/") + f, M + "/" + f)
-    mod_at = M + ("/mods" if live else "") + "/@chr_continued/addons"
+    for role in ("map", "antistasi"):
+        dest = M + "/" + PROFILES[role]["cfg"]
+        if not os.path.exists(dest):
+            with open(HERE + "/cfg/" + role + ".cfg") as f: template = f.read()
+            data = template.replace("@JOIN@", secrets.token_urlsafe()).replace("@ADMIN@", secrets.token_urlsafe())
+            sudo("install", "-o", UID, "-g", GROUP, "-m", "640", "/dev/stdin", dest,
+                 input=data.replace("@MISSION@", C["mission"]))
+    mod_at = M + ("/mods" if live else "") + "/" + C["mod_folder"] + "/addons"
     with tempfile.TemporaryDirectory() as t:
         if mod == "none":
             if live: sys.exit("--no-mod is for the map profiles: the live copy runs what the live server runs")
             mod = None
         elif not mod and not live:            # what is being tested by default: this checkout
-            r = sh(REPO + "/build.sh", t + "/@chr_continued"); mod = t + "/@chr_continued"
-            if r.returncode: sys.exit("build.sh: " + r.stderr[-400:])
+            mod = t + "/" + C["mod_folder"]; r = sh(*C["build"], mod)
+            if r.returncode: sys.exit("build: " + r.stderr[-400:])
         if mod:
             pbos = [f for f in os.listdir(mod + "/addons") if f.endswith(".pbo")] or sys.exit("no .pbo in %s/addons" % mod)
             sudo("sh", "-c", 'rm -f "$1"/*.pbo "$1"/*.bisign', "-", mod_at)
@@ -301,64 +373,68 @@ def up(profile, mod=None, bridge=None, workshop=(), hc=0, idle=20, localmod=()):
             sh(sys.executable, REPO + "/tools/pbo.py", "extract", mod + "/addons/" + f, "data/roads.*", ROOT + "/mod_roads")
     if bridge:
         if not live: sys.exit("--bridge goes with the live profile")
-        install(bridge, M + "/servermods/@a3gm/addons/a3gm.pbo")
+        install(bridge, M + "/" + C["bridge"] + "/addons/a3gm.pbo")
+    mark("mod")
     pack([HERE + "/queue_mod", "fn_init.sqf=" + HERE + "/mission/init.sqf"], M + "/@chrt_q/addons/chrt_q.pbo", "chrt_q")
-    pack([HERE + "/mission"], M + "/mpmissions/chrtest.chernarusredux.pbo", "")
+    pack([HERE + "/mission"], M + "/mpmissions/" + C["mission"] + ".pbo", "")
+    mark("pack")
     sudo("rm", "-rf", M + "/chrtest/q"); sudo("install", "-d", "-m", "777", M + "/chrtest", Q)
     for n in range(1, FILES + 1):             # one sparse fixed-size file per command (test/mission/init.sqf)
         with open("%s/%d.sqf" % (Q, n), "wb") as f: f.truncate(SIZE)
+    mark("queue")
 
     # server settings. Lines with passwords are written, never printed.
     binds = ["127.0.0.1"]; password = ""
     if live:                                   # the live settings; no network, so no join password is needed
-        cfg = sudo("cat", VOL + "/configs/main.cfg")
+        cfg = sudo("cat", VOL + "/" + C["live_config"])
         cfg = re.sub(r'(?m)^\s*hostname\s*=.*$', 'hostname = "private test (not the real server)";', cfg)
         cfg = re.sub(r'(?m)^\s*password\s*=.*$', 'password = "";', cfg)
     elif profile == "inspect":                 # joinable from this machine's own networks, no join password
-        sudo("rm", "-rf", M + "/mpmissions/chr_inspect.chernarusredux")
-        pack([HERE + "/inspect"], M + "/mpmissions/chr_inspect.chernarusredux.pbo", "")   # packed: a client that joins a folder mission crashed
-        base = sudo("cat", M + "/chrtest_server.cfg")
+        sudo("rm", "-rf", M + "/mpmissions/" + C["inspect_mission"])
+        pack([HERE + "/inspect"], M + "/mpmissions/" + C["inspect_mission"] + ".pbo", "")   # packed: a client that joins a folder mission crashed
+        base = sudo("cat", M + "/" + PROFILES["map"]["cfg"])
         cfg = 'password = "";\nhostname = "chr inspection (private)";\n' + "\n".join(
             l for l in base.split("\n") if not re.match(r'(?i)\s*(password\s*=|class Missions|hostname)', l))
         cfg += '\nheadlessClients[] = {"127.0.0.1"}; localClient[] = {"127.0.0.1"}; requiredSecureId = 0;\n'
-        cfg += 'class Missions { class T { template = "chr_inspect.chernarusredux"; difficulty = "Regular"; }; };\n'
+        cfg += 'class Missions { class T { template = "' + C["inspect_mission"] + '"; difficulty = "Regular"; }; };\n'
         binds += [a.split()[3].split("/")[0] for a in sh("ip", "-4", "-o", "addr", "show", "scope", "global").stdout.split("\n")
                   if a and not re.match(r"(br-|docker|pterodactyl|veth)", a.split()[1])]
     else:
         cfg = None
         found = re.search(r'(?m)^\s*password\s*=\s*"([^"]*)"', sudo("cat", M + "/" + p["cfg"]))
         password = found[1] if found else ""
-    if cfg: sudo("install", "-o", "988", "-g", "docker", "-m", "640", "/dev/stdin", M + "/" + p["cfg"], input=cfg)
+    if cfg: sudo("install", "-o", UID, "-g", GROUP, "-m", "640", "/dev/stdin", M + "/" + p["cfg"], input=cfg)
+    mark("settings")
 
-    base = ["docker", "run", "-d", "--cpuset-cpus", CORES, "--user", "988:988", "-e", "HOME=/home/container",
-            "-e", "FEX_ROOTFS=/opt/x86-rootfs", "-v", M + ":/home/container", "-w", "/home/container",
-            "--tmpfs", "/tmp:rw,exec,size=100M", "--entrypoint", "FEX"]
+    base = ["docker", "run", "-d", "--cpuset-cpus", CORES, "--user", USER,
+            "-v", M + ":/home/container", "-w", "/home/container", "--tmpfs", "/tmp:rw,exec,size=100M"] + RUNTIME
     extra = ""
     for i in workshop:                         # only what is on disk: bed.py fetch downloads into the test copy
         if not os.path.isdir("%s/%s/%s" % (M, W, i)): sys.exit("Workshop item %s is not on disk: test/bed.py fetch %s" % (i, i))
         if not live or "/%s;" % i not in mods + ";": extra += ";%s/%s" % (W, i)
     for n, d in enumerate(localmod):           # a mod folder of ours (has addons/), copied into the test copy
         sudo("rm", "-rf", "%s/@chrt_x%d" % (M, n)); sudo("cp", "-r", d, "%s/@chrt_x%d" % (M, n))
-        sudo("chown", "-R", "988:docker", "%s/@chrt_x%d" % (M, n)); extra += ";@chrt_x%d" % n
+        sudo("chown", "-R", OWNER, "%s/@chrt_x%d" % (M, n)); extra += ";@chrt_x%d" % n
     if live:
-        port = 2412; mods += extra
-        cmd = base + ["--name", NAME, "--memory", "24g", "--network", "none", IMAGE, "./arma3server_x64", "-limitFPS=50",
-                      "-world=empty", "-cfg=/home/container/configs/basic.cfg", "-autoInit", "-mod=" + mods, "-config=" + p["cfg"],
-                      "-port=%d" % port, "-name=antistasi_server", "-profiles=/home/container/configs/profiles", "-filePatching",
-                      "-serverMod=servermods/@a3kf;servermods/@a3gm;@chrt_q"]
+        port = C["live_port"]; mods += extra
+        cmd = base + ["--name", NAME, "--memory", C["memory"], "--network", "none", IMAGE, "./arma3server_x64", "-limitFPS=50",
+                      "-world=empty", "-cfg=/home/container/" + C["basic"], "-autoInit", "-mod=" + mods, "-config=" + p["cfg"],
+                      "-port=%d" % port, "-name=" + C["live_name"], "-profiles=/home/container/" + C["profiles_path"], "-filePatching",
+                      "-serverMod=" + C["framework"] + ";" + C["bridge"] + (";@chrt_q" if p["queue_mod"] else "")]
     else:
-        port = 2402
-        mods = "%s/583496184;%s/1128256978" % (W, W) + "".join(";%s/%s" % (W, i) for i in p["ids"]) + extra + ("" if no_mod else ";@chr_continued")
+        port = C["port"]
+        mods = (";".join("%s/%s" % (W, i) for i in C["base_mods"] + p["ids"]) + extra + ("" if no_mod else ";" + C["mod_folder"])).lstrip(";")
         # host ports only for slot 1 (inspect joins through them); a second bed would collide on them
-        ports = [x for ip in binds for x in ("-p", "%s:2402-2405:2402-2405/udp" % ip)] if SLOT == "1" else []
-        cmd = base + ["--name", NAME, "--memory", "24g"] + ports + [IMAGE, "./arma3server_x64", "-port=2402", "-config=" + p["cfg"],
-                      "-cfg=configs/basic.cfg", "-profiles=testprofiles", "-name=chrtest", "-filePatching", "-autoInit", "-limitFPS=50",
+        ports = [x for ip in binds for x in ("-p", f"{ip}:{port}-{port+3}:{port}-{port+3}/udp")] if SLOT == "1" else []
+        cmd = base + ["--name", NAME, "--memory", C["memory"]] + ports + [IMAGE, "./arma3server_x64", "-port=%d" % port, "-config=" + p["cfg"],
+                      "-cfg=" + C["basic"], "-profiles=testprofiles", "-name=chrtest", "-filePatching", "-autoInit", "-limitFPS=50",
                       "-world=empty", "-mod=" + mods + (";@chrt_q" if p["queue_mod"] else "")]
     t0 = time.time()
     r = sh(*cmd)
     if r.returncode: sys.exit("docker run: " + r.stderr.strip()[-400:])
+    mark("run")
     run_dir = "%s/runs/%s-%s" % (ROOT, time.strftime("%Y%m%d-%H%M%S"), profile); os.makedirs(run_dir)
-    st = dict(profile=profile, started=t0, idle=idle, hc=hc, run=run_dir, port=port, binds=binds, added=extra,
+    st = dict(profile=profile, override=override, started=t0, idle=idle, hc=hc, run=run_dir, port=port, binds=binds, added=extra,
               mods=mods.replace(extra, "") if extra else mods)
     json.dump(st, open(STATE, "w"))
     while not any("CHRT|boot|" in l for l in logs()):
@@ -366,17 +442,23 @@ def up(profile, mod=None, bridge=None, workshop=(), hc=0, idle=20, localmod=()):
         if time.time() - t0 > 900: sys.exit("no boot line after 15 minutes (bed.py down to stop it)")
         time.sleep(5)
     st["boot_s"] = round(time.time() - t0); json.dump(st, open(STATE, "w"))
+    mark("boot")
     for i in range(hc):                        # real headless clients, like the live server's
-        r = sh(*base, "--name", "%s-hc%d" % (NAME, i + 1), "--memory", "12g", "--network", "container:" + NAME, IMAGE,
+        r = sh(*base, "--name", "%s-hc%d" % (NAME, i + 1), "--memory", C["hc_memory"], "--network", "container:" + NAME, IMAGE,
                "./arma3server_x64", "-client", "-connect=127.0.0.1", "-port=%d" % port, "-password=" + password,
                "-profiles=hcprofiles%d" % (i + 1), "-name=chrhc%d" % (i + 1), "-limitFPS=50", "-world=empty", "-mod=" + mods)
         if r.returncode: sys.exit("headless client: " + r.stderr.strip()[-300:])
+    mark("clients")
     subprocess.Popen([sys.executable, os.path.abspath(__file__), "_watch"], start_new_session=True,
                      stdout=open(ROOT + "/watch.log", "a"), stderr=subprocess.STDOUT)
+    mark("watcher")
+    st["steps_s"] = times
+    json.dump(st, open(STATE, "w"))
+    print("seconds:", " ".join("%s=%.3f" % pair for pair in times.items()))
     print("up: %s, ready after %d s%s. Stops itself after %d min without a command. Run folder: %s"
           % (profile, st["boot_s"], ", %d headless client(s) starting" % hc if hc else "", idle, run_dir))
     for l in logs():
-        if re.search(r"chr_continued\|north\|ground|antistasi markers|A3GM\|installed|chr_continued\|antistasi\|places", l): print("  " + l.strip())
+        if re.search(C["log_lines"], l): print("  " + l.strip())
 
 
 def clear_markers():
@@ -598,7 +680,7 @@ def slots(work):
         if not entry.is_dir(follow_symlinks=False) or not entry.name.startswith("test"): continue
         suffix = entry.name[4:]
         if not suffix or (valid_slot(suffix) and suffix != "1"):
-            out.append((int(suffix or "1"), entry.path, "chrtest" + suffix))
+            out.append((int(suffix or "1"), entry.path, C["prefix"] + suffix))
     return sorted(out)
 
 
@@ -746,7 +828,11 @@ def s_drive(a):
                 text += "; stopped at %s, %d m short; nearest things: %s; broken: %s" % (
                     r[4], r[3], ", ".join("%s %d m" % (n[1] or n[0], n[2]) for n in d.get("near", [])[:6]) or "none", ", ".join(d.get("hit", [])) or "nothing")
             good &= verdict("drive " + label, r[0] == "arrived" and (run_off <= max_off or mode == "COMBAT"), text, trace=tr)
-    sys.path.insert(0, REPO + "/tools"); import draw
+    sys.path.insert(0, REPO + "/tools")
+    try: import draw
+    except ImportError:
+        print("no picture: tools/draw.py is not here")
+        return good
     st = state(); pic = "%s/drive-%s.png" % (st["run"], time.strftime("%H%M%S"))
     draw.drive(traces, pic, "%d,%d to %d,%d" % (x1, y1, x2, y2)); print("picture:", pic)
     with open(st["run"] + "/verdicts.jsonl", "a") as f: f.write(json.dumps(dict(t=time.strftime("%H:%M:%S"), name="drive picture", ok=True, text="", picture=pic)) + "\n")
@@ -765,6 +851,10 @@ def s_site(a):
     return good
 
 
+def baseline_allowed(st):
+    return st.get("override") is False and not st.get("added") and "load_s" in st
+
+
 def s_campaign(a=()):
     """campaign: (live profile) load the copy of the live save; towns, support, money and headless clients against the save"""
     st = state(); t0 = time.time()
@@ -780,8 +870,10 @@ def s_campaign(a=()):
     verdict("campaign", ok, "loaded in %s s; towns %d (save %d); towns whose support differs from the save: %d %s; sites %d, new to the save: %s; "
             "rebel money %s (save %s); headless clients %d of %d; %d units, %d vehicles, %d frames/s; script errors: %d different, %d new"
             % (st.get("load_s", "?"), towns, saved, len(bad), bad[:5] or "", markers, unknown or "none", money, saved_money, hcs, st["hc"], units, veh, fps, len(count), len(new)))
-    if ok and not st.get("added") and "load_s" in st:   # what later mod checks are compared with
-        json.dump(dict(mods=st["mods"], boot_s=st["boot_s"], load_s=st["load_s"], fps=fps, errors=sorted(count), warnings=warnings(), when=time.strftime("%F %T")),
+    if ok and not baseline_allowed(st):
+        print("baseline unchanged: test overrides, added mods or missing clean load record")
+    if ok and baseline_allowed(st):   # what later mod checks are compared with
+        json.dump(dict(clean=True, mods=st["mods"], boot_s=st["boot_s"], load_s=st["load_s"], fps=fps, errors=sorted(count), warnings=warnings(), when=time.strftime("%F %T")),
                   open(ROOT + "/baseline-live.json", "w"))
     return ok
 
@@ -800,7 +892,8 @@ def s_soak(a):
 
 def s_roads(a=()):
     """roads: (map profile) this mod's roads: ground, loose ends, trees, things standing in the roadway (north.py check)"""
-    out = sh(sys.executable, REPO + "/tools/north.py", "check").stdout
+    if not C["roads"]: sys.exit("roads is not set up: configure roads in bed.toml")
+    out = sh(*C["roads"], check=True).stdout
     rows = [json.loads(l[5:]) for l in out.split("\n") if l.startswith("road|")]
     bad = [r[0] for r in rows if r[2] or r[5] or r[6] or r[7]]
     return verdict("roads", bool(rows) and not bad, "%d points on %d roads, worst height error %.2f m; roads with a fault: %s" % (
@@ -822,7 +915,11 @@ def s_routes(a):
         text = "%d m, %d m more than 20 m from a road, longest stretch %d m" % (length, off, worst) if thin else "the game found no route"
         good &= verdict("route %d,%d to %d,%d %s" % (*p, *q, mode), ok, text)
         by.setdefault(mode, []).append(("%d,%d>%d,%d" % (*p, *q), [[0, x, y, 0, 0, on, 0] for x, y, on in thin]))
-    sys.path.insert(0, REPO + "/tools"); import draw
+    sys.path.insert(0, REPO + "/tools")
+    try: import draw
+    except ImportError:
+        print("no picture: tools/draw.py is not here")
+        return good
     st = state()
     for mode, traces in by.items():
         pic = "%s/routes-%s-%s.png" % (st["run"], mode, time.strftime("%H%M%S")); draw.drive(traces, pic, "planned routes, " + mode); print("picture:", pic)
@@ -846,9 +943,10 @@ def fetch(ids):
 def download(ids):
     env = sh("docker", "inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", LIVE).stdout   # never printed: it holds secrets
     user = next((l[11:] for l in env.split("\n") if l.startswith("STEAM_USER=")), "") or sys.exit("no STEAM_USER on the live server")
-    r = subprocess.run(["docker", "run", "--rm", "--user", "988:988", "--tmpfs", "/tmp:rw,exec,size=100M", "--cpuset-cpus", CORES, "-e", "STEAM_USER",
-                        "-e", "HOME=/home/container", "-e", "FEX_ROOTFS=/opt/x86-rootfs", "-e", "FEX_APP_DATA_LOCATION=/tmp/fex-data/",
-                        "-v", M + ":/home/container", "-w", "/opt/arma3", "--entrypoint", "FEX", IMAGE, "/usr/bin/python3", "-c",
+    r = subprocess.run(["docker", "run", "--rm", "--user", USER, "--tmpfs", "/tmp:rw,exec,size=100M", "--cpuset-cpus", CORES, "-e", "STEAM_USER",
+                        "-v", M + ":/home/container", "-w", "/opt/arma3", *RUNTIME,
+                        *(["-e", "FEX_APP_DATA_LOCATION=/tmp/fex-data/"] if C["entrypoint"] == "FEX" else []),
+                        IMAGE, "/usr/bin/python3", "-c",
                         "import workshop; workshop.download(%r); [workshop.lowercase_dir(workshop.ARMA_DIR + '/' + workshop.WORKSHOP + m) for m in %r]" % (list(ids), list(ids))],
                        env=dict(os.environ, STEAM_USER=user))
     sys.exit(r.returncode)
@@ -858,8 +956,9 @@ def modcheck(workshop, localmod, hc=0):
     """A mod before it goes live: the live copy without it (kept as the baseline) and with it, compared."""
     if running(): sys.exit("bed.py down first: the mod check starts its own test servers")
     live = sh("docker", "top", LIVE, "-o", "pid,args").stdout
+    # up("live") clears the previous mod and bridge overrides before either measurement.
     base_f = ROOT + "/baseline-live.json"; base = json.load(open(base_f)) if os.path.exists(base_f) else {}
-    if not base or '-mod="%s"' % base["mods"] not in live and "-mod=%s " % base["mods"] not in live:
+    if not base.get("clean") or '-mod="%s"' % base["mods"] not in live and "-mod=%s " % base["mods"] not in live:
         print("no baseline for the live server's present mod list: taking one first"); up("live", hc=hc)
         ok = s_campaign(); down("baseline")
         if not ok: sys.exit("the live copy does not pass without the mod: fix that first")
@@ -957,6 +1056,17 @@ def selftest():
         assert "0 of 1 checks passed" in page and "drive &lt;x&gt;" in page and "disabled &amp; stuck" in page and ">new<" in page
         assert "r1/report.html" in open(t + "/runs/index.html").read()
     # Offline cases
+    assert settings(tomllib.loads('memory = "3g"'))["memory"] == "3g"
+    try: settings({"profiles":{"map":{"typo": True}}})
+    except SystemExit as e: assert "profiles.map.typo" in str(e)
+    else: assert False
+    times = {}; mark = timer(times, iter([1, 2.5, 4.5]).__next__)
+    mark("a"); mark("b")
+    assert times == {"a": 1.5, "b": 2}
+    assert baseline_allowed(dict(load_s=4, override=False))
+    assert not baseline_allowed(dict(load_s=4, override=True))
+    assert not baseline_allowed(dict(load_s=4, override=False, added="mod"))
+    assert not baseline_allowed(dict(load_s=4))
     assert all(valid_slot(x) for x in ("1", "7", "10", "101"))
     assert not any(valid_slot(x) for x in ("", "0", "01", "-1", "2a", "../x", "1.", "Ù¡"))
     assert clean_label("../x") == ".._x" and clean_label("a b") == "a_b" and len(clean_label("x"*80)) == 60
@@ -973,7 +1083,7 @@ def selftest():
             json.dump(st, open(work + "/" + slot + "/bed.json", "w"))
             record_command(st, "x", "scripts/001-x.sqf", "7", time.time(), ["CHRT@7|1|0|1|a|x"], True, "timeout")
             assert records(folder, "commands")[0]["started"] and records(folder, "out")[0]["rows"] == [["a", "x"]]
-        rows = list(slot_rows(work, ["chrtest"], {"chrtest": "1GB"}))
+        rows = list(slot_rows(work, [C["prefix"]], {C["prefix"]: "1GB"}))
         assert [(r["slot"], r["state"]) for r in rows] == [(1, "up"), (10, "STOPPED")]
         assert rows[0]["last"]["label"] == "x" and rows[0]["memory"] == "1GB"
         report_all(work)
@@ -1030,7 +1140,7 @@ if __name__ == "__main__":
         up(a[1], "none" if "--no-mod" in a else opt(a, "--mod"), opt(a, "--bridge"), opt(a, "--workshop", many=True), int(opt(a, "--hc", 0)), int(opt(a, "--idle", 20)), opt(a, "--localmod", many=True))
     elif cmd == "run" and len(a) > 1: cli_run(a[1:])
     elif cmd == "scenario" and len(a) > 1 and a[1] in SCENARIOS: sys.exit(0 if SCENARIOS[a[1]](a[2:]) else 1)
-    elif cmd == "scenario": print("\n".join("  " + f.__doc__ for f in SCENARIOS.values()))
+    elif cmd == "scenario": print("\n".join("  " + ("roads: not set up" if f == s_roads and not C["roads"] else f.__doc__) for f in SCENARIOS.values()))
     elif cmd == "modcheck": sys.exit(0 if modcheck(opt(a, "--workshop", many=True), opt(a, "--localmod", many=True), int(opt(a, "--hc", 0))) else 1)
     elif cmd == "fetch" and len(a) > 1: fetch(a[1:])
     elif cmd == "status" and "--all" in a: status_all(os.path.dirname(ROOT), "--json" in a)
