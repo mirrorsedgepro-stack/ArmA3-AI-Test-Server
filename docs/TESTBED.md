@@ -14,6 +14,50 @@ test/bed.py fetch ID ...
 test/bed.py status | errors | report [run folder] | down | selftest
 ```
 
+## Settings
+
+Use Python 3.11 or later. Copy test/bed.example.toml to test/bed.toml or set CHR_BED_CONFIG
+to another TOML file. Remove unused lines to inherit defaults. Use the same file across slots.
+Unknown keys are errors. Keep the work directory separate from live files. Configure trusted
+command arrays such as build = ["/path/to/build.sh"] and roads = ["python3", "/path/to/north.py", "check"].
+Without a builder, pass --mod DIR or --no-mod. Missing map and Antistasi settings are created
+from test/cfg with fresh passwords in the test copy. Existing settings are preserved.
+
+| Setting | Purpose |
+|---|---|
+| live | Live container name, overridden by CHR_BED_LIVE |
+| volume | Live files, with {live} replaced by the container name |
+| work | Shared parent for slot folders |
+| prefix | Test container name prefix |
+| image | Local server image |
+| cores | CPU set shared by all beds |
+| uid | File and container user ID |
+| gid | Container group ID |
+| group | Host group for installed files |
+| entrypoint | Image entry point, empty for native execution |
+| env | Additional container environment entries |
+| memory | Server memory cap |
+| hc_memory | Headless client memory cap |
+| port | First of four UDP ports for map profiles |
+| live_port | Isolated live-copy game port |
+| workshop | Workshop path inside server files |
+| base_mods | Workshop item IDs used on map profiles |
+| mod_folder | Mod directory name |
+| mission | Map mission and terrain class |
+| inspect_mission | Inspection mission and terrain class |
+| bridge | Server bridge mod directory |
+| framework | Server framework mod directory |
+| live_config | Live settings file |
+| basic | Basic server configuration |
+| profiles_path | Live profile directory in the copy |
+| live_name | Server profile name |
+| build | Build command array, receives an output folder |
+| roads | Roads check command array, emits road followed by a vertical bar and a JSON array |
+| log_lines | Filter for startup log lines |
+| profiles.NAME | cfg names the settings file, ids lists extra Workshop items and queue_mod enables the queue mod. |
+
+Startup prints ten elapsed durations in seconds and records them under `steps_s` in bed.json. The first includes preflight and the run stage includes preparing the container arguments.
+
 ## Profiles
 
 | Profile | What runs | Use it for |
@@ -83,6 +127,8 @@ report.
 tools are unchanged and use the same server.
 
 ## Is a mod safe to add? `modcheck`
+
+Only a clean live load updates the baseline. A mod, bridge or added Workshop or local mod leaves it unchanged. The next check rebuilds older baselines with unknown provenance.
 
 ```
 test/bed.py fetch 1234567890                     # download into the test copy only

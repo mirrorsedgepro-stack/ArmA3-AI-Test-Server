@@ -1,0 +1,90 @@
+# Live container name, overridden by CHR_BED_LIVE
+live = ""
+# Live files, with {live} replaced by the container name
+volume = "/var/lib/pterodactyl/volumes/{live}"
+# Shared parent for slot folders
+work = "~/chr-work"
+# Test container name prefix
+prefix = "chrtest"
+# Local server image
+image = "pterodactyl-arma3-antistasi-arm64:1"
+# CPU set shared by all beds
+cores = "0-4,10-14"
+# File and container user ID
+uid = 988
+# Container group ID
+gid = 988
+# Host group for installed files
+group = "docker"
+# Image entry point, empty for native execution
+entrypoint = "FEX"
+# Additional container environment entries
+env = ["FEX_ROOTFS=/opt/x86-rootfs"]
+# Server memory cap
+memory = "24g"
+# Headless client memory cap
+hc_memory = "12g"
+# First of four UDP ports for map profiles
+port = 2402
+# Isolated live-copy game port
+live_port = 2412
+# Workshop path inside server files
+workshop = "steamapps/workshop/content/107410"
+# Workshop item IDs used on map profiles
+base_mods = ["583496184", "1128256978"]
+# Mod directory name
+mod_folder = "@chr_continued"
+# Map mission and terrain class
+mission = "chrtest.chernarusredux"
+# Inspection mission and terrain class
+inspect_mission = "chr_inspect.chernarusredux"
+# Server bridge mod directory
+bridge = "servermods/@a3gm"
+# Server framework mod directory
+framework = "servermods/@a3kf"
+# Live settings file
+live_config = "configs/main.cfg"
+# Basic server configuration
+basic = "configs/basic.cfg"
+# Live profile directory in the copy
+profiles_path = "configs/profiles"
+# Server profile name
+live_name = "antistasi_server"
+# Build command array, receives an output folder
+build = []
+# Roads check command array, emits road followed by a vertical bar and a JSON array
+roads = []
+# Filter for startup log lines
+log_lines = "chr_continued\\|north\\|ground|antistasi markers|A3GM\\|installed|chr_continued\\|antistasi\\|places"
+
+[profiles.map]
+# Server settings file
+cfg = "chrtest_server.cfg"
+# Additional Workshop IDs
+ids = []
+# Load the command queue mod
+queue_mod = false
+
+[profiles.antistasi]
+# Server settings file
+cfg = "chrant_server.cfg"
+# Additional Workshop IDs
+ids = ["450814997", "3020755032"]
+# Load the command queue mod
+queue_mod = true
+
+[profiles.inspect]
+# Server settings file
+cfg = "chrinspect_server.cfg"
+# Additional Workshop IDs
+ids = ["450814997"]
+# Load the command queue mod
+queue_mod = true
+
+[profiles.live]
+# Server settings file
+cfg = "test_main.cfg"
+# Additional Workshop IDs
+ids = []
+# Load the command queue mod
+queue_mod = true

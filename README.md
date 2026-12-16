@@ -7,7 +7,7 @@ idle. It never changes the live server: it sees the live files through a copy-on
 
 ```
 export CHR_BED_LIVE=<container name of the live server>
-test/bed.py up map                 # or: antistasi | live | inspect
+test/bed.py up map --no-mod        # or: antistasi | live | inspect
 test/bed.py run my_script.sqf      # prints every [tag, data] call CHRT_out
 test/bed.py scenario drive 4500 9600 6100 7700
 test/bed.py errors
@@ -18,15 +18,17 @@ test/bed.py down
 
 ## What it expects
 
-It was cut out of a map project (Chernarus Redux Continued) and still carries that set-up:
+Use Linux, Docker, Python 3.11+ and noninteractive sudo for overlay mounts and file installation.
+See the Settings section of docs/TESTBED.md and test/bed.example.toml. Set CHR_BED_LIVE or live.
+The default image is private. Supply a local image that can run ./arma3server_x64 from
+/home/container as the configured uid and gid (988 by default), with configs/basic.cfg and
+the required game and Workshop files in the volume. The default uses FEX on arm64 with
+/opt/x86-rootfs. For native x86-64 set entrypoint = "" and env = []. For fetch the image must
+also provide /usr/bin/python3 and a workshop module under /opt/arma3 with download,
+lowercase_dir, ARMA_DIR and WORKSHOP, plus the SteamCMD setup used by that module.
 
-- Linux, Docker, passwordless `sudo` for the overlay mount, Python 3.
-- A live Arma 3 server run by Pterodactyl (its files under `/var/lib/pterodactyl/volumes/<id>`)
-  and the server image named in `test/bed.py` (`IMAGE`). Paths, image, CPU cores and the work
-  folder `~/chr-work` are constants at the top of `test/bed.py`.
-- From the map project, not in this repository: `build.sh` (what `up map` builds when no
-  `--mod` is given), `tools/north.py` (`scenario roads`) and `tools/draw.py` (the pictures of
-  `scenario drive` and `scenario routes`). Pass `--mod DIR` or `--no-mod` to do without the first.
+The map build, road checker and tools/draw.py are optional. Without the builder pass --mod DIR
+containing addons/*.pbo, or --no-mod. Without draw, checks still run and skip pictures.
 
 No licence has been chosen yet.
 
