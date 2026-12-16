@@ -29,3 +29,5 @@ It was cut out of a map project (Chernarus Redux Continued) and still carries th
   `scenario drive` and `scenario routes`). Pass `--mod DIR` or `--no-mod` to do without the first.
 
 No licence has been chosen yet.
+
+Only one slot can use the live profile at a time. After a crash, run `test/bed.py doctor` and review the slot step logs before cleanup. See the recovery section in the manual.

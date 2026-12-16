@@ -6,7 +6,7 @@
   bed.py scenario <name> [args]          a packaged test from test/scenarios (bed.py scenario lists them)
   bed.py modcheck [--workshop ID ...] [--localmod DIR ...] [--hc N]    is a mod safe to add? (starts and stops its own servers)
   bed.py fetch ID ...                    download Workshop items into the test copy only
-  bed.py status [--all [--json]] | errors | report [run folder | --all] | down | selftest
+  bed.py status [--all [--json]] | errors | report [run folder | --all] | down | doctor [--fix] | selftest
 
 Profiles:
   map        plain test mission (test/mission), map mods only; the mod is built from this checkout
@@ -101,13 +101,161 @@ def pack(srcdirs, dst, prefix):
 
 # ---------- up, down, the idle watcher
 
+WORK = os.path.dirname(ROOT)
+LOCK = WORK + "/live.lock"
+
+
+def step(action, fn, root=None):
+    root = root or ROOT
+    os.makedirs(root, exist_ok=True)
+    def log(msg):
+        with open(root + "/steps.log", "a") as f:
+            print(time.strftime("%Y-%m-%d %H:%M:%S"), action, msg, file=f)
+            f.flush(); os.fsync(f.fileno())
+    log("start")
+    try: result = fn()
+    except BaseException as exc:
+        log("end failed " + type(exc).__name__)
+        raise
+    log("end ok")
+    return result
+
+
+def process_start(pid):
+    try:
+        with open("/proc/%s/stat" % pid) as f: return f.read().rsplit(")", 1)[1].split()[19]
+    except (OSError, IndexError): return None
+
+
+def alive(path):
+    pid = os.path.basename(path).split(".")[-1]
+    if not pid.isdecimal(): return False
+    try:
+        with open(path) as f: saved = f.read().strip()
+    except OSError: return False
+    return bool(saved and saved == process_start(pid))
+
+
+def marker(kind):
+    pid = os.getpid()
+    path = "%s/%s.%d" % (ROOT, kind, pid)
+    tmp = ROOT + "/.marker.%d" % pid
+    with open(tmp, "w") as f: f.write(process_start(pid) or sys.exit("cannot read process start time"))
+    os.replace(tmp, path)
+    return path
+
+
+def holder(path):
+    try:
+        with open(path) as f: return json.load(f)
+    except FileNotFoundError: return None
+
+
+def take_live(path, active):
+    # Callers serialise lock replacement. The starter PID protects the gap before docker run.
+    while True:
+        try: fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            h = holder(path)
+            if h is None: continue
+            pid = h.get("pid")
+            if (pid and h.get("start") and process_start(pid) == h["start"]) or active(h["container"]):
+                sys.exit("live held by slot {slot} since {since} (CHR_BED_SLOT={slot} test/bed.py down frees it)".format(**h))
+            print("taking over stale live lock from slot", h["slot"])
+            os.unlink(path)
+            continue
+        with os.fdopen(fd, "w") as f:
+            json.dump(dict(slot=SLOT, container=NAME, since=time.strftime("%H:%M"),
+                           pid=os.getpid(), start=process_start(os.getpid())), f)
+        return
+
+
+def release_live(path, slot):
+    if (holder(path) or {}).get("slot") == slot: os.unlink(path)
+
+
+def locked(path, fn, *args):
+    import fcntl
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "a") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        return fn(*args)
+
+
+def containers():
+    r = sh("docker", "ps", "-a", "--format", "{{.Names}} {{.State}}")
+    if r.returncode: sys.exit("cannot list containers: " + r.stderr.strip())
+    return dict(line.split() for line in r.stdout.splitlines())
+
+
+def owned(name, items):
+    return [n for n in items if n == name or re.fullmatch(re.escape(name) + r"-hc[0-9]+", n)]
+
+
+def mounted():
+    with open("/proc/mounts") as f:
+        return {re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), line.split()[1]) for line in f}
+
+
+def clear_containers():
+    names = owned(NAME, containers())
+    if LIVE in names: sys.exit("test name overlaps live server")
+    for n in names:
+        step("remove " + n, lambda: sh("docker", "rm", "-f", n, check=True))
+    def verify():
+        if owned(NAME, containers()): sys.exit("containers still present, retry down")
+    step("verify containers gone", verify)
+    return names
+
+
+def unmount():
+    if M not in mounted() and not os.path.ismount(M): return
+    def checked():
+        if owned(NAME, containers()): sys.exit("containers remain, retry down")
+        r = sh("sudo", "-n", "umount", M)
+        if r.returncode or M in mounted(): sys.exit("unmount failed: %s. Retry bed.py down." % r.stderr.strip())
+    step("unmount", checked)
+
+
+def findings(root, name, items, mounts):
+    files = os.listdir(root)
+    return dict(state="bed.json" in files, containers={n: items[n] for n in owned(name, items)},
+                mounted=root + "/merged" in mounts,
+                stale=[f for f in files if f.startswith("busy.") and not alive(root + "/" + f)],
+                watcher=any(alive(root + "/" + f) for f in files if f.startswith("watcher.")))
+
+
+def doctor(fix):
+    items, mounts = containers(), mounted()
+    for number, root, name in slots(WORK):
+        info = findings(root, name, items, mounts)
+        for key, value in info.items(): print("slot", number, key, value)
+        if fix and items.get(name) not in ("running", "paused", "restarting") and any(info.values()):
+            subprocess.run([sys.executable, os.path.abspath(__file__), "_recover"],
+                           env=dict(os.environ, CHR_BED_SLOT=str(number)), check=True)
+
+
+def recover():
+    if containers().get(NAME) in ("running", "paused", "restarting"): return
+    down("recovery")
+
+
 def mount():
     for d in ("upper", "work", "merged", "runs"): os.makedirs(ROOT + "/" + d, exist_ok=True)      # a new slot starts empty
-    if not os.path.ismount(M):
-        sudo("mount", "-t", "overlay", "overlay", "-o", "lowerdir=%s,upperdir=%s/upper,workdir=%s/work" % (VOL, ROOT, ROOT), M)
+    if M not in mounted() and not os.path.ismount(M):
+        step("mount", lambda: sudo("mount", "-t", "overlay", "overlay", "-o", "lowerdir=%s,upperdir=%s/upper,workdir=%s/work" % (VOL, ROOT, ROOT), M))
         sudo("chown", "988:docker", M)
 
 
+def lifecycle(fn):
+    def wrapped(*args, **kwargs):
+        if LIVE == NAME or re.fullmatch(re.escape(NAME) + r"-hc[0-9]+", LIVE):
+            sys.exit("test name overlaps live server")
+        return locked(ROOT + "/.lifecycle", lambda: fn(*args, **kwargs))
+    return wrapped
+
+
+@lifecycle
 def up(profile, mod=None, bridge=None, workshop=(), hc=0, idle=20, localmod=()):
     p = PROFILES.get(profile) or sys.exit("profile: one of " + ", ".join(PROFILES))
     if running(): sys.exit("a test server is already up (bed.py status); one at a time: bed.py down first")
@@ -118,11 +266,19 @@ def up(profile, mod=None, bridge=None, workshop=(), hc=0, idle=20, localmod=()):
         top = [l for l in sh("docker", "top", LIVE, "-o", "pid,args").stdout.split("\n") if "arma3server_x64" in l and "-client" not in l]
         found = re.search(r'-mod="([^"]*)"', top[0]) if top else None
         mods = (found or sys.exit("the live server is not running: its mod list is read from its process"))[1]
-    sh("docker", "rm", "-f", NAME)
+    if containers().get(NAME) in ("running", "paused", "restarting"): sys.exit("slot is active")
+    if live: locked(LOCK + ".guard", take_live, LOCK, lambda n: containers().get(n) in ("running", "paused", "restarting"))
+    if os.path.exists(STATE): print("clearing stale slot", SLOT)
+    clear_containers()
+    if os.path.exists(STATE):
+        unmount()
+        os.unlink(STATE)
+    clear_markers()
+    if not live: locked(LOCK + ".guard", release_live, LOCK, SLOT)
     # The live profile starts from the live files alone: drop earlier overrides and the old save copy.
     # Only with the overlay unmounted: deleting in its upper folder while mounted hangs the next start.
-    if live and os.path.ismount(M): sudo("umount", M)
-    if live: sudo("rm", "-rf", *(ROOT + "/upper/" + d for d in ("configs", "servermods", "mods")))
+    if live: unmount()
+    if live: step("delete upper overrides", lambda: sudo("rm", "-rf", *(ROOT + "/upper/" + d for d in ("configs", "servermods", "mods"))))
     mount()
 
     for f in ("chrtest_server.cfg", "chrant_server.cfg"):      # the two fixed test configs live in slot 1's test copy
@@ -211,7 +367,6 @@ def up(profile, mod=None, bridge=None, workshop=(), hc=0, idle=20, localmod=()):
         time.sleep(5)
     st["boot_s"] = round(time.time() - t0); json.dump(st, open(STATE, "w"))
     for i in range(hc):                        # real headless clients, like the live server's
-        sh("docker", "rm", "-f", "%s-hc%d" % (NAME, i + 1))
         r = sh(*base, "--name", "%s-hc%d" % (NAME, i + 1), "--memory", "12g", "--network", "container:" + NAME, IMAGE,
                "./arma3server_x64", "-client", "-connect=127.0.0.1", "-port=%d" % port, "-password=" + password,
                "-profiles=hcprofiles%d" % (i + 1), "-name=chrhc%d" % (i + 1), "-limitFPS=50", "-world=empty", "-mod=" + mods)
@@ -224,15 +379,28 @@ def up(profile, mod=None, bridge=None, workshop=(), hc=0, idle=20, localmod=()):
         if re.search(r"chr_continued\|north\|ground|antistasi markers|A3GM\|installed|chr_continued\|antistasi\|places", l): print("  " + l.strip())
 
 
-def down(why="asked"):
-    st = state()
-    names = [n for n in sh("docker", "ps", "-a", "--format", "{{.Names}}").stdout.split() if n == NAME or n.startswith(NAME + "-hc")]
+def clear_markers():
+    for f in os.listdir(ROOT):
+        if f.startswith(("busy.", "watcher.")) and not alive(ROOT + "/" + f):
+            try: os.unlink(ROOT + "/" + f)
+            except FileNotFoundError: pass
+
+
+@lifecycle
+def down(why="asked", expected=None):
+    if why == "recovery" and containers().get(NAME) in ("running", "paused", "restarting"): return
+    try: st = state()
+    except ValueError: st = None
+    if expected and (not st or expected != st["run"] or idle_s(st) <= st["idle"] * 60): return
+
     if st and running():
         try: report()
         except Exception as e: print("report not written:", e)
-    for n in names: sh("docker", "rm", "-f", n)
-    if os.path.ismount(M): sh("sudo", "-n", "umount", M)
-    if st: os.unlink(STATE)
+    names = clear_containers()
+    unmount()
+    clear_markers()
+    if os.path.exists(STATE): os.unlink(STATE)
+    locked(LOCK + ".guard", release_live, LOCK, SLOT)
     print("down (%s): stopped %s" % (why, ", ".join(names) or "nothing"))
 
 
@@ -240,19 +408,29 @@ def idle_s(st, root=None):
     """Seconds since the last command ended; 0 while one runs."""
     root = root or ROOT
     for f in os.listdir(root):
-        if f.startswith("busy.") and os.path.exists("/proc/" + f[5:]): return 0
+        if f.startswith("busy."):
+            if alive(root + "/" + f): return 0
+            try: os.unlink(root + "/" + f)
+            except FileNotFoundError: pass
     last = os.path.getmtime(root + "/last") if os.path.exists(root + "/last") else 0
     return time.time() - max(last, st["started"] + st.get("boot_s", 0))
 
 
 def watch():
-    while True:
+    path = marker("watcher")
+    try: watch_run()
+    finally: os.unlink(path)
+
+
+def watch_run():
+    initial = state()
+    while initial:
         time.sleep(30)
         st = state()
-        if not st or not running(): return
+        if not st or st["run"] != initial["run"] or not running(): return
         if idle_s(st) > st["idle"] * 60:
             print(time.strftime("%F %T"), "idle for %d min: stopping" % st["idle"], flush=True)
-            return down("idle")
+            down("idle", st["run"])
 
 
 # ---------- running scripts
@@ -366,7 +544,7 @@ def run(code, timeout=600, label="script"):
         sys.exit("script too long for one command file; split it")
     boot = [l for l in logs("-t") if "CHRT|boot|" in l] or sys.exit("the test server has not booted (no CHRT|boot line)")
     boot_t = datetime.datetime.fromisoformat(boot[-1].split()[0][:26].rstrip("Z")).replace(tzinfo=datetime.timezone.utc).timestamp()
-    busy = "%s/busy.%d" % (ROOT, os.getpid()); open(busy, "w").close()
+    busy = marker("busy")
     try:
         t0 = time.time(); since = str(int(t0) - 1)
         with open(Q + "/.lock", "a+") as lock:   # two callers must not pick the same file
@@ -496,6 +674,8 @@ def report_all(work):
 
 
 def status():
+    h = holder(LOCK)
+    if h: print("live held by slot {slot} since {since}".format(**h))
     st = state()
     if not st: return print("down")
     up_ = running()
@@ -653,10 +833,17 @@ def s_routes(a):
 SCENARIOS = dict(drive=s_drive, site=s_site, campaign=s_campaign, soak=s_soak, roads=s_roads, routes=s_routes)
 
 
+@lifecycle
 def fetch(ids):
     """Download Workshop items into the test copy only, with the server's own SteamCMD and its saved login."""
-    if running(): sys.exit("bed.py down first")
+    if containers().get(NAME) in ("running", "paused", "restarting"): sys.exit("bed.py down first")
+    clear_containers()
     mount()
+    try: return download(ids)
+    finally: unmount()
+
+
+def download(ids):
     env = sh("docker", "inspect", "-f", "{{range .Config.Env}}{{println .}}{{end}}", LIVE).stdout   # never printed: it holds secrets
     user = next((l[11:] for l in env.split("\n") if l.startswith("STEAM_USER=")), "") or sys.exit("no STEAM_USER on the live server")
     r = subprocess.run(["docker", "run", "--rm", "--user", "988:988", "--tmpfs", "/tmp:rw,exec,size=100M", "--cpuset-cpus", CORES, "-e", "STEAM_USER",
@@ -664,7 +851,6 @@ def fetch(ids):
                         "-v", M + ":/home/container", "-w", "/opt/arma3", "--entrypoint", "FEX", IMAGE, "/usr/bin/python3", "-c",
                         "import workshop; workshop.download(%r); [workshop.lowercase_dir(workshop.ARMA_DIR + '/' + workshop.WORKSHOP + m) for m in %r]" % (list(ids), list(ids))],
                        env=dict(os.environ, STEAM_USER=user))
-    sh("sudo", "-n", "umount", M)              # as bed.py down leaves it
     sys.exit(r.returncode)
 
 
@@ -796,6 +982,36 @@ def selftest():
             path = slot + "/runs/20261216-140000-map/report.html"
             assert path in page and "timeout" in open(work + "/" + path).read()
 
+    with tempfile.TemporaryDirectory() as folder:
+        path = folder + "/live.lock"
+        take_live(path, lambda _: False)
+        try: take_live(path, lambda _: True)
+        except SystemExit: pass
+        else: assert False
+        release_live(path, "other")
+        assert holder(path)["slot"] == SLOT
+        json.dump(dict(slot="old", container="gone"), open(path, "w"))
+        take_live(path, lambda _: False)
+        release_live(path, SLOT)
+        assert not os.path.exists(path)
+        step("dummy", lambda: None, folder)
+        log = open(folder + "/steps.log").read().splitlines()
+        assert len(log) == 2 and log[0].endswith("start") and log[1].endswith("end ok")
+        open(folder + "/busy.0", "w").write("stale")
+        info = findings(folder, "test", {"test-hc2":"exited", "test2":"running"}, {folder + "/merged"})
+        assert info["mounted"] and info["stale"] == ["busy.0"] and list(info["containers"]) == ["test-hc2"]
+    from unittest.mock import patch
+    with tempfile.TemporaryDirectory() as folder:
+        ROOT, STATE = folder, folder + "/bed.json"
+        json.dump(dict(run="old"), open(STATE, "w"))
+        module = sys.modules[__name__]
+        with patch.object(module, "locked", lambda path, fn, *args: fn(*args)), patch.object(module, "containers", return_value={}), \
+             patch.object(module, "running", return_value=False), patch.object(module, "mounted", return_value={M}), \
+             patch.object(module, "sh", return_value=subprocess.CompletedProcess([], 1, stderr="busy")):
+            try: down()
+            except SystemExit as e: assert "busy" in str(e)
+            else: assert False
+            assert state()["run"] == "old"
     print("selftest ok")
 
 
@@ -823,6 +1039,8 @@ if __name__ == "__main__":
     elif cmd == "errors": errors()
     elif cmd == "report": report(a[1] if len(a) > 1 else None)
     elif cmd == "down": down()
+    elif cmd == "doctor": doctor("--fix" in a)
+    elif cmd == "_recover": recover()
     elif cmd == "_watch": watch()
     elif cmd == "selftest": selftest()
     else: sys.exit(__doc__)
