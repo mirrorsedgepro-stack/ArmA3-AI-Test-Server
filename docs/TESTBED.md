@@ -111,6 +111,17 @@ How the command queue works is described in `test/mission/init.sqf`.
 
 ## Packaged tests
 
+Run campaign on an unchanged live copy first. The save stores support in order, without
+town names. The clean baseline records that order for comparing changed builds by name.
+New towns are listed. A missing town, a changed value or an unknown order when the count
+changes fails the check. If the game approximates support after a count change, investigate
+the differences before accepting the build.
+
+Campaign waits for less than 5% change in unit count over 20 seconds, up to three minutes,
+then measures 30 frame rates two seconds apart. The verdict includes the mean, minimum
+and unit counts at both ends. A run that never settled is marked.
+
+
 `bed.py scenario` lists them. Each prints `PASS` or `FAIL` with what it found, and goes into the
 report.
 
@@ -128,6 +139,7 @@ tools are unchanged and use the same server.
 
 ## Is a mod safe to add? `modcheck`
 
+Modcheck compares one-minute averages and flags unit counts that differ by more than 10%.
 Only a clean live load updates the baseline. A mod, bridge or added Workshop or local mod leaves it unchanged. The next check rebuilds older baselines with unknown provenance.
 
 ```

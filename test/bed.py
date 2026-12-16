@@ -192,7 +192,7 @@ def marker(kind):
     return path
 
 
-def holder(path):
+def read_json(path):
     try:
         with open(path) as f: return json.load(f)
     except FileNotFoundError: return None
@@ -203,7 +203,7 @@ def take_live(path, active):
     while True:
         try: fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError:
-            h = holder(path)
+            h = read_json(path)
             if h is None: continue
             pid = h.get("pid")
             if (pid and h.get("start") and process_start(pid) == h["start"]) or active(h["container"]):
@@ -218,7 +218,7 @@ def take_live(path, active):
 
 
 def release_live(path, slot):
-    if (holder(path) or {}).get("slot") == slot: os.unlink(path)
+    if (read_json(path) or {}).get("slot") == slot: os.unlink(path)
 
 
 def locked(path, fn, *args):
@@ -756,7 +756,7 @@ def report_all(work):
 
 
 def status():
-    h = holder(LOCK)
+    h = read_json(LOCK)
     if h: print("live held by slot {slot} since {since}".format(**h))
     st = state()
     if not st: return print("down")
@@ -855,25 +855,58 @@ def baseline_allowed(st):
     return st.get("override") is False and not st.get("added") and "load_s" in st
 
 
+def town_check(current, support, order=None):
+    names = [name for name, _ in current]
+    gov, reb = support
+    if len(gov) != len(reb) or not gov: return False, "missing or inconsistent support arrays"
+    if len(names) != len(set(names)): return False, "ambiguous town names"
+    if order is None and len(names) == len(gov): order = names
+    if not order or len(order) != len(gov) or len(set(order)) != len(order):
+        return False, "town order unknown, run a clean campaign on this save first"
+    actual = dict(current)
+    bad = [n for n, g, r in zip(order, gov, reb) if actual.get(n) != [g, r]]
+    known = set(order)
+    added = [n for n in names if n not in known]
+    return not bad, "towns %d (save %d), new to the save: %s, missing or different support: %s" % (
+        len(names), len(gov), ", ".join(added) or "none", ", ".join(bad) or "none")
+
+
+def frame_text(run, base):
+    def show(r):
+        if "fps" not in r: return "unavailable"
+        if "lowest" not in r: return "%.1f (single reading)" % r["fps"]
+        return "%.1f average, %.1f lowest, %d to %d units%s" % (
+            r["fps"], r["lowest"], r["initial"], r["units"], "" if r["settled"] else " (did not settle)")
+    different = base.get("units") and abs(run["units"] - base["units"]) > base["units"] * 0.1
+    return "frames/s %s (baseline %s)%s" % (show(run), show(base), ", unit counts differ by over 10%" if different else "")
+
+
 def s_campaign(a=()):
     """campaign: (live profile) load the copy of the live save; towns, support, money and headless clients against the save"""
     st = state(); t0 = time.time()
     rows, _ = scen("campaign_start", [], 900)
     if rows[0][1] not in ("loading", "already running"): return verdict("campaign", False, rows[0][1])
-    r = dict(scen("campaign_check", [900, st["hc"]], 1300)[0])["campaign"]
-    if r == "not loaded": return verdict("campaign", False, "the campaign did not finish loading in 15 minutes")
-    towns, saved, bad, markers, unknown, money, saved_money, hcs, fps, units, veh = r
-    if rows[0][1] == "loading": st["load_s"] = round(time.time() - t0)     # a second check must not count as a load
-    st["fps"] = fps; json.dump(st, open(STATE, "w"))
+    result = dict(scen("campaign_check", [900, st["hc"]], 1400)[0])
+    if result["campaign"] == "not loaded": return verdict("campaign", False, "the campaign did not finish loading in 15 minutes")
+    markers, unknown, money, saved_money, hcs, units, veh = result["campaign"]
+    if rows[0][1] == "loading": st["load_s"] = round(time.time() - t0)
+    frames = dict(zip(("fps", "lowest", "initial", "units", "settled"), result["frames"], strict=True))
+    st.update(frames); json.dump(st, open(STATE, "w"))
+    base = read_json(ROOT + "/baseline-live.json") or {}
+    if not base.get("clean") or base.get("mods") != st["mods"]: base = {}
+    order = base.get("towns") if st.get("override") or st.get("added") else None
+    towns_ok, description = town_check(result["towns"], result["support"], order)
     count, new = all_errors()
-    ok = towns == saved and not bad and hcs >= st["hc"] and not new
-    verdict("campaign", ok, "loaded in %s s; towns %d (save %d); towns whose support differs from the save: %d %s; sites %d, new to the save: %s; "
-            "rebel money %s (save %s); headless clients %d of %d; %d units, %d vehicles, %d frames/s; script errors: %d different, %d new"
-            % (st.get("load_s", "?"), towns, saved, len(bad), bad[:5] or "", markers, unknown or "none", money, saved_money, hcs, st["hc"], units, veh, fps, len(count), len(new)))
+    ok = towns_ok and hcs >= st["hc"] and not new
+    verdict("campaign", ok, "loaded in %s s; %s; sites %d, new to the save: %s; "
+            "rebel money %s (save %s); headless clients %d of %d; %d units, %d vehicles, %s; script errors: %d different, %d new"
+            % (st.get("load_s", "?"), description, markers, unknown or "none", money, saved_money,
+               hcs, st["hc"], units, veh, frame_text(st, base), len(count), len(new)))
     if ok and not baseline_allowed(st):
         print("baseline unchanged: test overrides, added mods or missing clean load record")
     if ok and baseline_allowed(st):   # what later mod checks are compared with
-        json.dump(dict(clean=True, mods=st["mods"], boot_s=st["boot_s"], load_s=st["load_s"], fps=fps, errors=sorted(count), warnings=warnings(), when=time.strftime("%F %T")),
+        json.dump(dict(clean=True, mods=st["mods"], boot_s=st["boot_s"], load_s=st["load_s"], **frames,
+                       towns=[n for n, _ in result["towns"]], errors=sorted(count), warnings=warnings(), when=time.strftime("%F %T")),
                   open(ROOT + "/baseline-live.json", "w"))
     return ok
 
@@ -958,7 +991,7 @@ def modcheck(workshop, localmod, hc=0):
     live = sh("docker", "top", LIVE, "-o", "pid,args").stdout
     # up("live") clears the previous mod and bridge overrides before either measurement.
     base_f = ROOT + "/baseline-live.json"; base = json.load(open(base_f)) if os.path.exists(base_f) else {}
-    if not base.get("clean") or '-mod="%s"' % base["mods"] not in live and "-mod=%s " % base["mods"] not in live:
+    if not base.get("towns") or not base.get("clean") or '-mod="%s"' % base["mods"] not in live and "-mod=%s " % base["mods"] not in live:
         print("no baseline for the live server's present mod list: taking one first"); up("live", hc=hc)
         ok = s_campaign(); down("baseline")
         if not ok: sys.exit("the live copy does not pass without the mod: fix that first")
@@ -968,9 +1001,11 @@ def modcheck(workshop, localmod, hc=0):
     new_e = split_new([e for e in count if e not in base["errors"]], "live"); new_w = [w for w in warnings() if w not in base["warnings"]]
     missing = [w for w in new_w if re.search("requires addon|Missing addons", w)]
     fps = st.get("fps", 0)
-    good = verdict("modcheck", not new_e and not missing and "load_s" in st and fps >= 0.8 * base["fps"],
+    if "units" in st: print(frame_text(st, base))
+    passed = ok and not new_e and not missing and "load_s" in st and fps >= 0.8 * base["fps"]
+    good = verdict("modcheck", passed,
                    "%s. New script errors: %d. Missing dependencies: %d. Other new load warnings: %d. Start %d s (was %d), campaign load %s s (was %d), %s frames/s (was %s)."
-                   % ("OK to add" if not new_e and not missing and "load_s" in st and fps >= 0.8 * base["fps"] else "DO NOT ADD as it is",
+                   % ("OK to add" if passed else "DO NOT ADD as it is",
                       len(new_e), len(missing), len(new_w) - len(missing), st["boot_s"], base["boot_s"], st.get("load_s", "none"), base["load_s"], fps, base["fps"]),
                    errors=new_e, warnings=new_w[:40], added=st["added"])
     for e in new_e[:20]: print("  error:", e)
@@ -1063,6 +1098,24 @@ def selftest():
     times = {}; mark = timer(times, iter([1, 2.5, 4.5]).__next__)
     mark("a"); mark("b")
     assert times == {"a": 1.5, "b": 2}
+    current = [["A", [1, 2]], ["New", [0, 0]], ["B", [3, 4]]]
+    support = [[1, 3], [2, 4]]
+    assert town_check(current, support, ["A", "B"])[0]
+    assert "New" in town_check(current, support, ["A", "B"])[1]
+    assert not town_check(current, support)[0]
+    assert not town_check(current, support, ["A", "C"])[0]
+    assert not town_check(current, [[0, 3], [2, 4]], ["A", "B"])[0]
+    frames = dict(fps=42, lowest=37, initial=100, units=112, settled=False)
+    assert "did not settle" in frame_text(frames, {})
+    assert "single reading" in frame_text(frames, {"fps": 42})
+    assert "over 10%" in frame_text(frames, dict(frames, units=100))
+    assert opt(["--behaviour", "SAFE", "--behaviour", "AWARE"], "--behaviour", many=True) == ["SAFE", "AWARE"]
+    for args, name in [(["up", "map", "--idle", "1", "--idle", "2"], "--idle"),
+                       (["scenario", "drive", "--limit"], "--limit"),
+                       (["scenario", "routes", "--behavior", "SAFE"], "--behavior")]:
+        try: validate_options(args)
+        except SystemExit as e: assert name in str(e)
+        else: assert False
     assert baseline_allowed(dict(load_s=4, override=False))
     assert not baseline_allowed(dict(load_s=4, override=True))
     assert not baseline_allowed(dict(load_s=4, override=False, added="mod"))
@@ -1099,7 +1152,7 @@ def selftest():
         except SystemExit: pass
         else: assert False
         release_live(path, "other")
-        assert holder(path)["slot"] == SLOT
+        assert read_json(path)["slot"] == SLOT
         json.dump(dict(slot="old", container="gone"), open(path, "w"))
         take_live(path, lambda _: False)
         release_live(path, SLOT)
@@ -1126,16 +1179,47 @@ def selftest():
 
 
 def opt(a, name, default=None, many=False):
-    if name not in a: return [] if many else default
-    vals = []
-    for v in a[a.index(name) + 1:]:
-        if v.startswith("--"): break
-        vals.append(v)
-    return vals if many else vals[0]
+    values = []
+    for i, arg in enumerate(a):
+        if arg != name: continue
+        if values and not many: sys.exit(name + " may only be given once")
+        if i+1 == len(a) or a[i+1].startswith("--"): sys.exit(name + " needs a value")
+        for v in a[i+1:]:
+            if v.startswith("--"): break
+            values.append(v)
+            if not many: break
+    if many: return values
+    return values[0] if values else default
+
+
+OPTIONS = {
+    "up": "--mod --no-mod --bridge --workshop --localmod --hc --idle",
+    "modcheck": "--workshop --localmod --hc", "run": "--label",
+    "status": "--all --json", "report": "--all", "doctor": "--fix",
+    "drive": "--class --limit --one-way --hc --facing-away --behaviour --passenger --max-off",
+    "routes": "--behaviour --max-off",
+}
+
+
+def validate_options(args):
+    if not args: return
+    key = args[1] if args[0] == "scenario" and len(args) > 1 else args[0]
+    known = OPTIONS.get(key, "").split()
+    flags = {"--all", "--json", "--fix", "--no-mod", "--one-way", "--facing-away", "--passenger"}
+    if key == "drive": flags.add("--hc")
+    for arg in args[1:]:
+        if not arg.startswith("--"): continue
+        if arg not in known: sys.exit("unknown option " + arg)
+        if arg in flags:
+            if args.count(arg) > 1: sys.exit(arg + " may only be given once")
+        else:
+            opt(args, arg, many=arg in ("--class", "--localmod", "--workshop") or (key == "routes" and arg == "--behaviour"))
+    if "--mod" in args and "--no-mod" in args: sys.exit("choose --mod or --no-mod")
+    if key == "status" and "--json" in args and "--all" not in args: sys.exit("--json needs --all")
 
 
 if __name__ == "__main__":
-    a = sys.argv[1:]; cmd = a[0] if a else ""
+    a = sys.argv[1:]; validate_options(a); cmd = a[0] if a else ""
     if cmd == "up" and len(a) > 1:
         up(a[1], "none" if "--no-mod" in a else opt(a, "--mod"), opt(a, "--bridge"), opt(a, "--workshop", many=True), int(opt(a, "--hc", 0)), int(opt(a, "--idle", 20)), opt(a, "--localmod", many=True))
     elif cmd == "run" and len(a) > 1: cli_run(a[1:])
