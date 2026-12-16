@@ -36,6 +36,22 @@ test/bed.py status | errors | report [run folder] | down | selftest
 
 ## Scripts
 
+Use `test/bed.py run <file.sqf | -> [timeout s] [--label NAME]`. For example,
+
+```sh
+test/bed.py run - --label count_units <<'E'
+["n", count allUnits] call CHRT_out;
+["verdict", ["units present", count allUnits > 0, format ["count %1", count allUnits]]] call CHRT_out;
+true
+E
+```
+
+A verdict takes a name, a Boolean and a message. Avoid double quotes inside either string
+because SQF doubles them and the JSON reader treats that as a failed, malformed verdict.
+A failed verdict exits with code 3. Returning nothing takes precedence and exits with 2.
+Reports link to the submitted source in `scripts/`. Keep secrets out of scripts and labels.
+A timeout preserves partial output and errors. The script can still run until you stop the bed.
+
 `bed.py run file.sqf` (and `tools/run_sqf.py`, the same thing) runs a script on the server and
 prints one line per `[tag, data] call CHRT_out`, then `done|...` with the script's last value.
 
@@ -101,7 +117,17 @@ ground, new ground, road.
 
 ## More than one bed
 
-`CHR_BED_SLOT=2 test/bed.py ...` (or 3) is a second bed beside the first: its own test copy (`~/chr-work/test2`),
+Use `test/bed.py status --all` to see all slots in order, or add `--json` for programs.
+The last column counts commands with new script errors. Use `test/bed.py report --all` to
+write `~/chr-work/runs.html`, newest first, including runs that ended without a report.
+Keep the run folders beside the index so the relative links work.
+
+Each server has a 24 GB cap and each headless client a 12 GB cap. All beds share the
+same CPU set. There is no combined limit. Four map beds used about 44 GB including the
+live server on 16 December 2026, at roughly 30 frames/s each. The map project's older
+`tools/draw.py` removes every 1 in a slot number, so check its path for slots 10 and above.
+
+`CHR_BED_SLOT=2 test/bed.py ...` (or any positive integer without leading zeros) is a second bed beside the first: its own test copy (`~/chr-work/test2`),
 container (`chrtest2`), state and run folders. Everything that calls `bed.py` (`tools/run_sqf.py`, `north.py check`,
 `layer.py`, `snow.py`) follows the variable. For work that runs at the same time, such as map checks on the `map`
 profile while a live-copy run tests a bridge build. `inspect` is slot 1 only (it binds host ports). Each bed stops
