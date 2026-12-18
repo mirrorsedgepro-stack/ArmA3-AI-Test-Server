@@ -1,11 +1,11 @@
 // A3GM zheli: at night Overlord may send a helicopter nobody asked for (owner, 2026-12-14; map repo issue #32).
 // Server only, own postInit. One roll at each nightfall: on about one night in three a helicopter comes, 10 to 100
 // minutes into the night at x4 (40 to 400 game minutes). Three times out of four it sets down six rebels who guard a player for 15 minutes.
-// One time in four it sets down ten zombies (Zombies and Demons) instead; the only hint is static on the radio
-// just before the call. It lands 300 to 500 m from a player, never within 500 m of the rebel headquarters.
+// One time in four it carries ten zombies (Zombies and Demons) instead, who get out at the landing zone; the only
+// hint is static on the radio just before the call. It lands 300 to 500 m from a player, never within 500 m of the rebel headquarters.
 // The flight, the squad and the zombie rules are the bridge's own (BACKUP, fn_night.sqf).
 //   A3GM|zheli|night|roll yes, due in N min / roll no
-//   A3GM|zheli|<id>|<stage>|<player>|<detail>    stage: launched, landed, lost, arrived, zombies, done, gone
+//   A3GM|zheli|<id>|<stage>|<player>|<detail>    stage: launched, aboard, landed, lost, arrived, zombies, done, gone
 //   A3GM|zheli|skipped|<why>
 // Action ZHELI [0|1] switches it off / on (A3GM_zheli_on); ZHELI ["good"|"zombie"] sends one now.
 // Never while the boss of fn_boss.sqf is out, and the reverse.
@@ -14,7 +14,9 @@ if (!isServer) exitWith {};
 A3GM_zheli_on = true;
 A3GM_zheli_chance = 1 / 3;   // nights with a helicopter
 A3GM_zheli_zombie = 1 / 4;   // of those, the zombie one
+A3GM_zheli_zeds = 10;       // zombies aboard (no more than its cargo seats)
 A3GM_zheli_busy = false;
+A3GM_zheli_window = [2400, 21600];   // [first, spread] in game seconds after nightfall (tests shorten it)
 
 // [player, all players] -> a clear, flat, dry place 300 to 500 m from that player, 300 m from every player and
 // 500 m from the rebel headquarters; [] when there is none
@@ -67,9 +69,26 @@ A3GM_zheli_fnc_run = {
 
     private _heli = [_lz, _side, A3GM_backupHelis] call A3GM_fnc_spawnHeli;
     private _squad = grpNull;
+    private _zeds = [];
     if (!isNull _heli) then {
         if (_zombie) then {
             { _x setCaptive true } forEach crew _heli;   // nobody shoots at it on the way in
+            // The mod's zombies cannot board a vehicle (moveInCargo fails for them), so they ride fixed in the cabin, on
+            // its cargo seats' places in the model, frozen until the door. On the invaders' side, like the town
+            // outbreaks: hostile to the rebels and the occupants.
+            private _zside = if (isNil "Invaders") then { east } else { Invaders };
+            private _seats = ((_heli selectionNames 1) select { "proxy" in toLower _x && {"cargo" in toLower _x} }) apply { _heli selectionPosition [_x, 1] };
+            if (_seats isEqualTo []) then { _seats = [[0, 0, -1]] };
+            private _grp = grpNull;
+            for "_i" from 1 to (A3GM_zheli_zeds min count _seats) do {
+                if (_i % 5 == 1) then { _grp = createGroup [_zside, true] };
+                private _z = _grp createUnit [selectRandom A3GM_night_zclasses, getPos _heli, [], 0, "CAN_COLLIDE"];
+                _z setCaptive true;
+                _z attachTo [_heli, (_seats select (_i - 1)) vectorAdd [0, 0, -0.45]];   // feet on the floor, not on the seat
+                _z enableSimulationGlobal false;
+                _zeds pushBack _z;
+            };
+            ["zheli", _id, "aboard", _who, format ["%1 zombies in %2", count _zeds, typeOf _heli]] call A3GM_fnc_supportLog;
         } else {
             _squad = [_side, getPos _heli, 6] call A3GM_fnc_rebelSquad;
             { _x moveInCargo _heli } forEach units _squad;
@@ -82,23 +101,32 @@ A3GM_zheli_fnc_run = {
         if (!_landed) then {
             ["zheli", _id, "lost", _who, "helicopter"] call A3GM_fnc_supportLog;
             if (!isNull _squad) then { [_squad] call A3GM_fnc_squadRemove };
+            { deleteVehicle _x } forEach _zeds;
         } else {
             ["zheli", _id, "landed", _who, mapGridPosition _heli] call A3GM_fnc_supportLog;
             createVehicle ["SmokeShellGreen", getPosATL _heli, [], 0, "CAN_COLLIDE"];
             if (_zombie) then {
-                // The mod's zombies are not put aboard (their own script drives them): they appear at the ramp.
-                // On the invaders' side, like the town outbreaks: hostile to the rebels and the occupants.
-                private _zside = if (isNil "Invaders") then { east } else { Invaders };
-                private _zeds = [];
-                private _grp = grpNull;
-                for "_i" from 1 to 10 do {
-                    if (_i % 5 == 1) then { _grp = createGroup [_zside, true] };
-                    private _z = _grp createUnit [selectRandom A3GM_night_zclasses,
-                        _heli getPos [7 + random 6, (getDir _heli) + 150 + random 60], [], 2, "NONE"];
-                    _zeds pushBack _z;
-                    if (_i % 5 == 0) then { _grp move getPosATL _who };
-                };
-                ["zheli", _id, "zombies", _who, format ["%1 at %2", count _zeds, mapGridPosition _heli]] call A3GM_fnc_supportLog;
+                // the cargo door: where a passenger who gets out is put (a hidden stand-in gets in and out)
+                private _door = _heli getPos [6, getDir _heli - 90];
+                private _d = (createGroup [_side, true]) createUnit [typeOf driver _heli, getPos _heli, [], 0, "CAN_COLLIDE"];
+                _d hideObjectGlobal true; _d setCaptive true;
+                _d moveInCargo _heli;
+                if (vehicle _d == _heli) then { moveOut _d; sleep 0.3; _door = getPosATL _d };
+                deleteVehicle _d;
+                // out one at a time through it, as a squad gets out
+                {
+                    if (alive _x && {attachedTo _x == _heli}) then {
+                        detach _x;
+                        _x setPosATL (_door vectorAdd [random 1.2 - 0.6, random 1.2 - 0.6, 0]);
+                        _x enableSimulationGlobal true;
+                        _x setCaptive false;
+                        sleep (0.4 + random 0.4);
+                    };
+                } forEach _zeds;
+                private _out = _zeds select { alive _x && {isNull attachedTo _x} };
+                private _groups = _out apply { group _x };
+                { _x move getPosATL _who } forEach (_groups arrayIntersect _groups);
+                ["zheli", _id, "zombies", _who, format ["%1 of %2 got out at %3", count _out, count _zeds, mapGridPosition _heli]] call A3GM_fnc_supportLog;
                 [_id, _who, _zeds, _wasNight] spawn {
                     params ["_id", "_who", "_zeds", "_wasNight"];
                     // until they are all dead, dawn, or no player is within 800 m of them (the outbreaks' rule)
@@ -174,7 +202,7 @@ if (!isNil "A3GM_actions") then { A3GM_actions set ["ZHELI", A3GM_fnc_zheli] };
             if (_night) then {
                 if (random 1 < A3GM_zheli_chance) then {
                     // 40 to 400 game minutes in: 10 to 100 real minutes at x4, inside the night at any pace
-                    _due = time + (2400 + random 21600) / (timeMultiplier max 0.1);
+                    _due = time + ((A3GM_zheli_window select 0) + random (A3GM_zheli_window select 1)) / (timeMultiplier max 0.1);
                     diag_log text format ["A3GM|zheli|night|roll yes, due in %1 min", round ((_due - time) / 60)];
                 } else {
                     diag_log text "A3GM|zheli|night|roll no";
