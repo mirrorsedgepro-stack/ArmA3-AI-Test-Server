@@ -238,6 +238,9 @@ def command_rows(rng):
         ("add the M4A1 to the arsenal", ["UNLOCK CUP_arifle_M4A1"]),
         ("unlimited first aid kits and medikits", ["UNLOCK FirstAidKit Medikit"]),
         ("!give us unlimited 5.56 for the M4s", ["UNLOCK mags CUP_arifle_M4A1 556"]),
+        ("for every item I don't have infinite of in the arsenal, give me enough so it becomes infinite", ["UNLOCK owned"]),
+        ("make everything in the arsenal unlimited", ["UNLOCK owned"]),
+        ("!top up the arsenal so all the limited stuff unlocks", ["UNLOCK owned"]),
     ]
     for user, cmds in unlock:
         add("unlock", user.lstrip("!"), cmds, "unlimited in the arsenal, kept with the campaign from its next save; classes not loaded are named and skipped",
