@@ -139,7 +139,9 @@ A3GM_fnc_scare = {
     [true, "scared"]
 };
 A3GM_fnc_nightSwitch = {
-    params [["_on", 1, [0]]];
+    params [["_on", 1, [0, ""]]];
+    _on = _on call A3GM_fnc_num;
+    if (isNil "_on") exitWith { [false, "0 or 1"] };
     A3GM_night_on = _on > 0;
     [true, ["off", "on"] select A3GM_night_on]
 };
@@ -180,6 +182,7 @@ if (!isNil "A3GM_actions") then {
             _lastLog = time;
         };
         if (_night) then {
+            call A3GM_ns_fnc_sync;
             // the alert, also for whoever joins during the night
             private _new = _players select { isPlayer _x && {!(getPlayerUID _x in _told)} };
             if (_new isNotEqualTo []) then {
@@ -199,11 +202,11 @@ if (!isNil "A3GM_actions") then {
                     _next set [_id, time + 600 + random 600];
                 };
             } forEach _players;
-            // outbreak: 40 % at nightfall and at each new hour of the night (15 % was too rare: owner, 2026-12-15),
-            // then half the towns until dawn
+            // outbreak: ns.outbreak (40 % on night 1; 15 % was too rare: owner, 2026-12-15) at nightfall and at each
+            // new hour of the night, then half the towns until dawn
             if (floor dayTime != _hour || {A3GM_night_forceOutbreak}) then {
                 _hour = floor dayTime;
-                private _roll = A3GM_night_forceOutbreak || {random 1 < 0.4};
+                private _roll = A3GM_night_forceOutbreak || {random 1 < ("outbreak" call A3GM_ns_fnc_val)};
                 A3GM_night_forceOutbreak = false;
                 if (_roll && {_towns isEqualTo []} && {A3GM_night_zclasses isNotEqualTo []}) then {
                     private _all = call A3GM_night_fnc_towns;
@@ -212,8 +215,9 @@ if (!isNil "A3GM_actions") then {
                     [_players, "THE DEAD ARE WALKING", "All stations, Overlord. Reports of... something in the towns. Avoid the towns until dawn."] call A3GM_night_fnc_tell;
                 };
             };
-            // zombies only where players are: up to 20 a town, 60 in all (30 when the server is slow)
-            private _cap = [60, 30] select (diag_fps < 20);
+            // zombies only where players are: ns.pertown a town, ns.cap in all (half that when the server is slow)
+            private _cap = round (("cap" call A3GM_ns_fnc_val) / ([1, 2] select (diag_fps < 20)));
+            private _perTown = round ("pertown" call A3GM_ns_fnc_val);
             private _alive = 0;
             { _alive = _alive + ({ alive _x } count _y) } forEach _zeds;
             {
@@ -221,7 +225,7 @@ if (!isNil "A3GM_actions") then {
                 private _here = _zeds getOrDefault [_forEachIndex, []];
                 if (_here isEqualTo []) then {
                     if (_alive < _cap && {_players findIf { _x distance2D _c < 500 } >= 0}) then {
-                        private _made = [_c, 20 min (_cap - _alive), _players] call A3GM_night_fnc_spawnZeds;
+                        private _made = [_c, _perTown min (_cap - _alive), _players] call A3GM_night_fnc_spawnZeds;
                         _zeds set [_forEachIndex, _made];
                         _alive = _alive + count _made;
                     };

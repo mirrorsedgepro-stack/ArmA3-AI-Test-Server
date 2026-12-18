@@ -12,9 +12,7 @@
 if (!isServer) exitWith {};
 
 A3GM_zheli_on = true;
-A3GM_zheli_chance = 1 / 3;   // nights with a helicopter
-A3GM_zheli_zombie = 1 / 4;   // of those, the zombie one
-A3GM_zheli_zeds = 10;       // zombies aboard (no more than its cargo seats)
+// nights with a helicopter, the zombie share and zombies aboard: night scaling's ns.heli, ns.helizombie, ns.helizeds
 A3GM_zheli_busy = false;
 A3GM_zheli_window = [2400, 21600];   // [first, spread] in game seconds after nightfall (tests shorten it)
 
@@ -80,7 +78,7 @@ A3GM_zheli_fnc_run = {
             private _seats = ((_heli selectionNames 1) select { "proxy" in toLower _x && {"cargo" in toLower _x} }) apply { _heli selectionPosition [_x, 1] };
             if (_seats isEqualTo []) then { _seats = [[0, 0, -1]] };
             private _grp = grpNull;
-            for "_i" from 1 to (A3GM_zheli_zeds min count _seats) do {
+            for "_i" from 1 to ((round ("helizeds" call A3GM_ns_fnc_val)) min count _seats) do {
                 if (_i % 5 == 1) then { _grp = createGroup [_zside, true] };
                 private _z = _grp createUnit [selectRandom A3GM_night_zclasses, getPos _heli, [], 0, "CAN_COLLIDE"];
                 _z setCaptive true;
@@ -176,6 +174,7 @@ A3GM_zheli_fnc_run = {
 
 A3GM_fnc_zheli = {
     params [["_what", 1, [0, ""]]];
+    if (!isNil {_what call A3GM_fnc_num}) then { _what = _what call A3GM_fnc_num };
     if (_what isEqualType 0) exitWith {
         A3GM_zheli_on = _what > 0;
         [true, ["off", "on"] select A3GM_zheli_on]
@@ -200,7 +199,8 @@ if (!isNil "A3GM_actions") then { A3GM_actions set ["ZHELI", A3GM_fnc_zheli] };
             _night = _isNight;
             _due = -1;
             if (_night) then {
-                if (random 1 < A3GM_zheli_chance) then {
+                call A3GM_ns_fnc_sync;
+                if (random 1 < ("heli" call A3GM_ns_fnc_val)) then {
                     // 40 to 400 game minutes in: 10 to 100 real minutes at x4, inside the night at any pace
                     _due = time + ((A3GM_zheli_window select 0) + random (A3GM_zheli_window select 1)) / (timeMultiplier max 0.1);
                     diag_log text format ["A3GM|zheli|night|roll yes, due in %1 min", round ((_due - time) / 60)];
@@ -213,7 +213,7 @@ if (!isNil "A3GM_actions") then { A3GM_actions set ["ZHELI", A3GM_fnc_zheli] };
         if (_night && {_due >= 0} && {time >= _due} && {!A3GM_zheli_busy} && {!(missionNamespace getVariable ["A3GM_boss_busy", false])}
             && {(call A3GM_night_fnc_players) isNotEqualTo []}) then {
             _due = -1;
-            [random 1 < A3GM_zheli_zombie] spawn A3GM_zheli_fnc_run;
+            [random 1 < ("helizombie" call A3GM_ns_fnc_val)] spawn A3GM_zheli_fnc_run;
         };
     };
 };

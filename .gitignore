@@ -1,2 +1,4 @@
 /test/bed.toml
 __pycache__/
+/training/data/
+/training/out/

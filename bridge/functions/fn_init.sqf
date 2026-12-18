@@ -1893,8 +1893,19 @@ A3GM_actions = createHashMapFromArray [
     ["GRIDINFO", A3GM_fnc_gridInfo],
     ["MAPEXPORT", A3GM_fnc_mapExport],
     ["MEMBERS", A3GM_fnc_members],
-    ["MAFIA", A3GM_fnc_mafia]
+    ["MAFIA", A3GM_fnc_mafia],
+    // fn_tune.sqf (settings, state, clock) and fn_nightscale.sqf
+    ["TUNE", A3GM_fnc_tune],
+    ["SET", A3GM_fnc_set],
+    ["RESET", A3GM_fnc_reset],
+    ["STATE", A3GM_fnc_state],
+    ["SETTIME", A3GM_fnc_setTime],
+    ["NIGHTNO", { _this call A3GM_fnc_nightNo }],
+    ["CRATE", { _this call A3GM_fnc_crateNow }],
+    ["OUTBREAK", { A3GM_night_forceOutbreak = true; [true, "an outbreak at the next check if it is night and none is running"] }]
 ];
+A3GM_horror_chance = 1 / 3;
+["horror.chance", "A3GM_horror_chance", 0, 1, "chance that a town a player enters at night has Horror Mod bodies and props"] call A3GM_fnc_tunable;
 
 // Chat relay. Each player's client sends the chat its own player types here; the sender comes
 // from remoteExecutedOwner, so a client can't post under someone else's name. One line per message:
@@ -2152,7 +2163,7 @@ A3GM_fnc_nightHorror = {
                                     };
                                 };
                             };
-                            if (_hmClasses isNotEqualTo [] && {random 1 < (missionNamespace getVariable ["A3GM_horror_chance", 1 / 3])}) then {
+                            if (_hmClasses isNotEqualTo [] && {random 1 < A3GM_horror_chance}) then {
                                 private _made = 0;
                                 for "_i" from 1 to (5 + floor random 4) do {
                                     private _p = [_tPos, 10, 140, 1, 0, 0.4, 0] call BIS_fnc_findSafePos;
