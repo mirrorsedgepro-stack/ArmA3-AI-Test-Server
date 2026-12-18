@@ -1304,6 +1304,18 @@ A3GM_fnc_uav = {
     private _terminal = ["I_UavTerminal", "B_UavTerminal", "O_UavTerminal"] select (([independent, west, east] find _side) max 0);
     [_target, _terminal] call A3GM_fnc_giveTerminal;
     [_id, [_uav]] call A3GM_fnc_supportRegister;
+    // The loiter never ends, so a waypoint the caller adds with the UAV terminal (it goes after it) was never flown:
+    // move on to it as soon as there is one; from then on the caller's waypoints lead
+    [_id, _target, _uav, _grp, _wp select 1] spawn {
+        params ["_id", "_target", "_uav", "_grp", "_wi"];
+        while { alive _uav } do {
+            sleep 2;
+            if (currentWaypoint _grp == _wi && {count waypoints _grp > _wi + 1}) exitWith {
+                _grp setCurrentWaypoint [_grp, _wi + 1];
+                ["uav", _id, "retasked", _target, mapGridPosition (waypointPosition [_grp, _wi + 1])] call A3GM_fnc_supportLog;
+            };
+        };
+    };
     ["uav", _id, "launched", _target, format ["%1 eta %2", getText (configFile >> "CfgVehicles" >> _class >> "displayName"),
         round ((_uav distance2D _target) / 60)]] call A3GM_fnc_supportLog;
 
@@ -1868,6 +1880,63 @@ A3GM_fnc_mafia = {
     [_sub, _arg] call A3UE_fnc_mafiaCommand
 };
 
+// UNLOCK <class> ...: weapons, magazines, items or backpacks unlimited in the arsenal, the way Antistasi unlocks them
+// (kept with the campaign from its next save). UNLOCK mags <weapon> [text]: every magazine that weapon takes (its own list
+// and its magazine wells), or only those whose ammo class contains text ("556": 5.56 mm only; wells mix in other kinds). Classes that are not loaded are named in the result and left out.
+//   A3GM|unlock|<n>|<classes>
+A3GM_fnc_unlockList = {
+    private _ok = _this select { _x isEqualType "" && {isClass (configFile >> "CfgWeapons" >> _x) || {isClass (configFile >> "CfgMagazines" >> _x)} || {isClass (configFile >> "CfgVehicles" >> _x)}} };
+    private _bad = _this - _ok;
+    { [_x] call A3A_fnc_unlockEquipment } forEach _ok;
+    diag_log text format ["A3GM|unlock|%1|%2", count _ok, (_ok joinString ",") select [0, 900]];
+    [_ok isNotEqualTo [], format ["%1 unlocked: %2%3", count _ok, (_ok joinString ",") select [0, 700],
+        if (_bad isEqualTo []) then { "" } else { format ["; not loaded: %1", (_bad joinString ",") select [0, 150]] }]]
+};
+// UNLOCK owned: every item the arsenal holds a count of is topped up to the campaign's unlock threshold (minWeaps;
+// magazines in rounds, as the arsenal counts them), then Antistasi's own unlock pass runs. What its rules keep limited
+// (guided launchers or explosives when the campaign forbids them, UAV and static backpacks, static parts, forbidden
+// items) stays limited, with that many in stock.  A3GM|unlock|owned|<n>|<classes> (one line per 25)
+A3GM_fnc_unlockOwned = {
+    if (isNil "jna_dataList" || {isNil "minWeaps"} || {isNil "A3A_fnc_arsenalManage"}) exitWith { [false, "Antistasi's arsenal is not loaded"] };
+    if (minWeaps < 0) exitWith { [false, "this campaign has unlocking switched off"] };
+    private _owned = [];
+    {
+        private _tab = _forEachIndex;
+        { if ((_x select 1) > 0) then { _owned pushBack [_tab, _x select 0, _x select 1] } } forEach _x;
+    } forEach jna_dataList;
+    if (_owned isEqualTo []) exitWith { [true, "nothing limited in the arsenal"] };
+    {
+        _x params ["_tab", "_c", "_k"];
+        private _need = minWeaps * (if (isClass (configFile >> "CfgMagazines" >> _c)) then { 1 max getNumber (configFile >> "CfgMagazines" >> _c >> "count") } else { 1 });
+        if (_k < _need) then { [_tab, _c, _need - _k] call jn_fnc_arsenal_addItem };
+    } forEach _owned;
+    [] call A3A_fnc_arsenalManage;
+    private _classes = _owned apply { _x select 1 };
+    private _now = _classes select { private _c = _x; (jna_dataList findIf { (_x findIf { (_x select 0) == _c && {(_x select 1) == -1} }) >= 0 }) >= 0 };
+    for "_i" from 0 to (count _now - 1) step 25 do {
+        diag_log text format ["A3GM|unlock|owned|%1|%2", count _now, (_now select [_i, 25]) joinString ","];
+    };
+    [true, format ["%1 items topped up to %2: %3 now unlimited, %4 kept limited by the campaign's rules", count _owned, minWeaps,
+        count _now, count _owned - count _now]]
+};
+
+A3GM_fnc_unlock = {
+    // a number (the ammo text "556" sent as a number) counts as its text
+    private _args = (_this select { _x isEqualType 0 || {_x isEqualType "" && {_x != ""}} }) apply { if (_x isEqualType 0) then { str _x } else { _x } };
+    if (_args isEqualTo []) exitWith { [false, "class names, mags <weapon>, or owned"] };
+    if (isNil "A3A_fnc_unlockEquipment") exitWith { [false, "Antistasi's arsenal is not loaded"] };
+    if (toLower (_args select 0) == "owned") exitWith { call A3GM_fnc_unlockOwned };
+    if (toLower (_args select 0) == "mags") exitWith {
+        private _w = _args param [1, ""];
+        if !(isClass (configFile >> "CfgWeapons" >> _w)) exitWith { [false, format ["no weapon class %1", _w]] };
+        private _only = toLower (_args param [2, ""]);
+        private _mags = (compatibleMagazines _w) select { _only in toLower getText (configFile >> "CfgMagazines" >> _x >> "ammo") };
+        if (_mags isEqualTo []) exitWith { [false, format ["%1 takes no magazine with '%2' in its ammo", _w, _only]] };
+        _mags call A3GM_fnc_unlockList
+    };
+    _args call A3GM_fnc_unlockList
+};
+
 A3GM_actions = createHashMapFromArray [
     ["SAY", A3GM_fnc_say],
     ["AIRDROP", A3GM_fnc_airdrop],
@@ -1894,6 +1963,7 @@ A3GM_actions = createHashMapFromArray [
     ["MAPEXPORT", A3GM_fnc_mapExport],
     ["MEMBERS", A3GM_fnc_members],
     ["MAFIA", A3GM_fnc_mafia],
+    ["UNLOCK", A3GM_fnc_unlock],
     // fn_tune.sqf (settings, state, clock) and fn_nightscale.sqf
     ["TUNE", A3GM_fnc_tune],
     ["SET", A3GM_fnc_set],

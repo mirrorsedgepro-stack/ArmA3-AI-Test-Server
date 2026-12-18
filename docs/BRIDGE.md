@@ -126,7 +126,7 @@ A value between night 1 and night `ns.full` is a straight line from `.start` to 
 | `SMOKE` | `<grid or ""> <player or "">` |
 | `MEDEVAC` | `<id> <player> [auto]` |
 | `BACKUP` | `<id> <player>` – air-inserted squad with gunship escort |
-| `UAV` | `<id> <player>` – 15 min loitering Greyhawk, spots as `A3GM|uavspot|...` |
+| `UAV` | `<id> <player>` – 15 min loitering UCAV, spots as `A3GM|uavspot|...`; a waypoint the caller adds with the UAV terminal takes over from the loiter (`A3GM|uav|<id>|retasked|...`) |
 | `TRANSPORT` | `<id> <player> <grid or HQ>` |
 | `GUNSHIP` | `<id> <player>` – 10 min orbit |
 | `QRF` | `<player or @grid> <size 2-8>` – enemy infantry hunting from 500–700 m |
@@ -140,6 +140,7 @@ A value between night 1 and night `ns.full` is a straight line from `.start` to 
 | `MARK` / `UNMARK` | `<id> <grid> <NATO type> <text> [reporter]` / `<id>` |
 | `MISSION` | `<type> <player>` – start an Antistasi mission the way Petros does |
 | `MEMBERS` | `<steam id> ...` – make them campaign members (queued until the campaign loads) |
+| `UNLOCK` | `<class> ...` or `mags <weapon> [text]` – unlimited in the arsenal, kept with the campaign from its next save; `mags` = every magazine the weapon takes, or those whose ammo class contains text (`556`); `UNLOCK owned` = every item the arsenal holds a count of, topped up to the campaign's unlock threshold and then unlocked by Antistasi's own pass (its rules may keep some limited) |
 | `MAFIA` | `<status|relocate|racket|reveal|hit|funds|playable> [arg]` – needs the Mafia extender |
 
 ## Log lines
@@ -155,6 +156,7 @@ A value between night 1 and night `ns.full` is a straight line from `.start` to 
 | `A3GM|ns|survived|n players|money m each|faction f` | the bonus at dawn |
 | `A3GM|support|zheli|<id>|<stage>|<player>|<detail>` | night helicopter: launched, aboard, landed, zombies, gone |
 | `A3GM|time|speed n`, `A3GM|time|set h:m` | clock changes |
+| `A3GM|unlock|n|<classes>` | arsenal unlocks |
 | `A3GM|weather|<phase>|...` | each weather phase |
 | `A3GM|night|outbreak|n towns` | an outbreak |
 
@@ -176,6 +178,9 @@ A value between night 1 and night `ns.full` is a straight line from `.start` to 
 | Test | What it proves |
 |---|---|
 | `bridge/tests/zheli.sqf` | the night helicopter spawns, flies in, lands, and its zombies get out at the door |
+| `bridge/tests/unlock.sqf` | after `UNLOCK mags CUP_arifle_M4A1`: every M4 magazine in the unlocked lists and unlimited in the arsenal |
+| `bridge/tests/arsenal_owned.sqf` | `UNLOCK owned`: every counted arsenal item ends up unlimited, or in stock at the threshold when the campaign's rules keep it limited |
+| `bridge/tests/uav.sqf` | the caller's terminal connects to the support UAV, which leaves its loiter for a waypoint added later |
 | `bridge/tests/nightscale.sqf` | night counting, every value at `.full`, darker nights, crates, the mission and survival bonuses, outbreak size |
 
 ```

@@ -12,6 +12,7 @@ WEATHER overcast rain fog | WEATHERCYCLE 0|1 | NIGHT 0|1 | OUTBREAK (night only)
 BOSS 0|1|now | SCARE player | TOWNLIFE 0|1 | SAY "text" | AIRDROP AMMO|MEDICAL|LAUNCHER|SUPPORT player | MORTAR player rounds
 FIREMISSION grid rounds | AIRSTRIKE grid player|"" | ILLUM grid|"" player|"" | SMOKE grid|"" player|"" | QRF player size
 SITREP player | INTEL player | STATUS | MARK id grid type text | UNMARK id | CANCEL id | MISSION type player
+UNLOCK class ... | UNLOCK mags weapon [ammo text] | UNLOCK owned (unlimited in the arsenal, kept with the campaign; mags = magazines the weapon takes, 556 = 5.56 only; owned = everything the arsenal has a count of)
 
 Settings (SET keeps them across restarts; night scaling goes in a straight line from .start on night 1 to .full on night ns.full):
 ns.on 1 (0-1) | ns.full 30 (2-500) | ns.outbreak 0.4->0.7 (0-1) | ns.pertown 20->35 (0-60) | ns.cap 60->90 (0-150)
