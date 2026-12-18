@@ -14,6 +14,7 @@ class CfgFunctions {
         tag = "A3GM";
         class main {
             file = "\a3gm\functions";
+            class tune { preInit = 1; };
             class init { postInit = 1; };
             class night { postInit = 1; };
             class strike { postInit = 1; };
@@ -24,6 +25,7 @@ class CfgFunctions {
             class boss { postInit = 1; };
             class townlife { postInit = 1; };
             class autoload { postInit = 1; };
+            class nightscale { postInit = 1; };
         };
     };
 };

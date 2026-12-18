@@ -17,8 +17,9 @@ _u allowDamage false; _u setVariable ["spawner", true, true];
 ["standin", true, format ["at grid %1, %2 m from the HQ", mapGridPosition _u, round (_u distance2D _hq)]] call _step;
 
 // force the roll; keep the boss away (it blocks the helicopter); put the settings back at the end
-private _keep = [A3GM_zheli_on, A3GM_zheli_chance, A3GM_zheli_zombie, A3GM_zheli_window, missionNamespace getVariable ["A3GM_boss_chance", 0]];
-A3GM_zheli_on = true; A3GM_zheli_chance = 1; A3GM_zheli_zombie = 1; A3GM_zheli_window = [60, 60];
+private _keepNs = [A3GM_ns_heli_0, A3GM_ns_heli_1, A3GM_ns_helizombie_0, A3GM_ns_helizombie_1];
+private _keep = [A3GM_zheli_on, 0, 0, A3GM_zheli_window, missionNamespace getVariable ["A3GM_boss_chance", 0]];
+A3GM_zheli_on = true; A3GM_ns_heli_0 = 1; A3GM_ns_helizombie_0 = 1; A3GM_ns_heli_1 = 1; A3GM_ns_helizombie_1 = 1; A3GM_zheli_window = [60, 60];
 A3GM_boss_chance = 0;
 setDate [date select 0, date select 1, date select 2, 12, 0];
 sleep 40;   // the bridge looks every 30 s: it must see daylight first
@@ -84,6 +85,6 @@ sleep 20;
     if (isNull _heli || {!alive _heli}) then { "gone" } else { format ["%1 m up, %2 m from the stand-in", round ((getPosATL _heli) select 2), round (_heli distance2D _u)] }] call _step;
 
 A3GM_night_standins = A3GM_night_standins - [_u]; deleteVehicle _u;
-A3GM_zheli_on = _keep select 0; A3GM_zheli_chance = _keep select 1; A3GM_zheli_zombie = _keep select 2; A3GM_zheli_window = _keep select 3;
+A3GM_zheli_on = _keep select 0; _keepNs params ["_kh0", "_kh1", "_kz0", "_kz1"]; A3GM_ns_heli_0 = _kh0; A3GM_ns_heli_1 = _kh1; A3GM_ns_helizombie_0 = _kz0; A3GM_ns_helizombie_1 = _kz1; A3GM_zheli_window = _keep select 3;
 A3GM_boss_chance = _keep select 4;
 ["PASS", "FAIL"] select !_ok

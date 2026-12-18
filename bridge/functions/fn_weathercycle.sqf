@@ -19,7 +19,9 @@ A3GM_weather_next = "";       // test hook: name of the phase to run next, once
 A3GM_weather_wp = isClass (configFile >> "CfgPatches" >> "PHEN_WeatherPLUS");
 
 A3GM_fnc_weatherCycleSwitch = {
-    params [["_on", 1, [0]]];
+    params [["_on", 1, [0, ""]]];
+    _on = _on call A3GM_fnc_num;
+    if (isNil "_on") exitWith { [false, "0 or 1"] };
     A3GM_weather_on = _on > 0;
     [true, ["off", "on"] select A3GM_weather_on]
 };
@@ -27,7 +29,9 @@ if (!isNil "A3GM_actions") then { A3GM_actions set ["WEATHERCYCLE", A3GM_fnc_wea
 
 A3GM_time_speed = 4;
 A3GM_fnc_timeSpeed = {
-    params [["_n", A3GM_time_speed, [0]]];
+    params [["_n", A3GM_time_speed, [0, ""]]];
+    _n = _n call A3GM_fnc_num;
+    if (isNil "_n") exitWith { [false, "0.1 to 120"] };
     if (_n < 0.1 || {_n > 120}) exitWith { [false, "0.1 to 120"] };   // the engine's range
     A3GM_time_speed = _n;
     setTimeMultiplier _n;
@@ -88,6 +92,12 @@ if (!isNil "A3GM_actions") then { A3GM_actions set ["TIMESPEED", A3GM_fnc_timeSp
         private _overcast = (_oc select 0) + random ((_oc select 1) - (_oc select 0));
         private _rain = (_rn select 0) + random ((_rn select 1) - (_rn select 0));
         private _fog = (_fg select 0) + random ((_fg select 1) - (_fg select 0));
+        // night scaling: darker and foggier nights later in the campaign
+        if (!isNil "A3GM_ns_fnc_floors" && {A3GM_ns_on > 0}) then {
+            (call A3GM_ns_fnc_floors) params ["_ocMin", "_fgMin"];
+            _overcast = _overcast max _ocMin;
+            _fog = _fog max _fgMin;
+        };
         private _len = (1200 + random 1500) / _k;
         private _change = 300 / _k;
         _change setOvercast _overcast;

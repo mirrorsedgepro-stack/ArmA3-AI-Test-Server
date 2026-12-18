@@ -23,6 +23,9 @@ A3GM_boss_health = 25000;     // the mod's health pool: 1,000 is an ordinary ani
 A3GM_boss_speed = 9;          // m/s when it hunts (a sprinting soldier does about 6; the mod's default is 16)
 A3GM_boss_busy = false;
 A3GM_boss_stop = false;
+["boss.chance", "A3GM_boss_chance", 0, 1, "chance that SCP-096 comes on a night"] call A3GM_fnc_tunable;
+["boss.health", "A3GM_boss_health", 1000, 500000, "SCP-096's health pool"] call A3GM_fnc_tunable;
+["boss.speed", "A3GM_boss_speed", 3, 20, "SCP-096's speed in m/s when it hunts"] call A3GM_fnc_tunable;
 A3GM_boss_loaded = isClass (configFile >> "CfgVehicles" >> "SCP096_Entity");
 A3GM_boss_goggles = "SCPSCR_Goggles_GreenHex";   // mod "Scrambler NVGs" (Workshop 3831303912); a class that is not loaded = none
 
@@ -177,6 +180,7 @@ A3GM_boss_fnc_run = {
 
 A3GM_fnc_boss = {
     params [["_what", 1, [0, ""]]];
+    if (!isNil {_what call A3GM_fnc_num}) then { _what = _what call A3GM_fnc_num };
     if (_what isEqualType 0) exitWith {
         A3GM_boss_on = _what > 0;
         if (!A3GM_boss_on) then { A3GM_boss_stop = true };

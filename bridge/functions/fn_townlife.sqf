@@ -19,7 +19,9 @@ A3GM_townlife_faction = "CUP_C_CHERNARUS";   // people and cars (CfgFactionClass
 A3GM_townlife_towns = createHashMap;   // town marker -> [what was made there, time a player was last near]
 
 A3GM_fnc_townlife = {
-    params [["_on", 1, [0]]];
+    params [["_on", 1, [0, ""]]];
+    _on = _on call A3GM_fnc_num;
+    if (isNil "_on") exitWith { [false, "0 or 1"] };
     A3GM_townlife_on = _on > 0;
     [true, ["off", "on"] select A3GM_townlife_on]
 };
