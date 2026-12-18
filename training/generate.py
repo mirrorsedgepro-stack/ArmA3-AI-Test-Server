@@ -229,6 +229,19 @@ def command_rows(rng):
             "ZHELI picks a random player; with several players on it may not be them")
         add("combo2", "test the night scaling at full difficulty tonight", ["NIGHTNO 29", "SETTIME 12", "SETTIME 23", "STATE"],
             "night 29 by day, then nightfall counts night 30 (full); STATE shows nightNo=30 nightLevel=1.00. Leave 60 s between the two SETTIMEs")
+    unlock = [
+        ("add all the 5.56 ammo for the M4 to the arsenal", ["UNLOCK mags CUP_arifle_M4A1 556"]),
+        ("unlock every magazine the M4 takes", ["UNLOCK mags CUP_arifle_M4A1"]),
+        ("put all AK-74 mags in the arsenal", ["UNLOCK mags CUP_arifle_AK74 545"]),
+        ("make AKM magazines unlimited", ["UNLOCK mags CUP_arifle_AKM"]),
+        ("unlock the PKM and its belts", ["UNLOCK CUP_lmg_PKM", "UNLOCK mags CUP_lmg_PKM"]),
+        ("add the M4A1 to the arsenal", ["UNLOCK CUP_arifle_M4A1"]),
+        ("unlimited first aid kits and medikits", ["UNLOCK FirstAidKit Medikit"]),
+        ("!give us unlimited 5.56 for the M4s", ["UNLOCK mags CUP_arifle_M4A1 556"]),
+    ]
+    for user, cmds in unlock:
+        add("unlock", user.lstrip("!"), cmds, "unlimited in the arsenal, kept with the campaign from its next save; classes not loaded are named and skipped",
+            held=user.startswith("!"))
     # things not to do
     rows.append(row("refuse", "refuse-restart", "restart the live server now",
                     answer([], "not through the bridge. A live restart needs the owner's OK, no players on and a save newer than the last leave "

@@ -140,6 +140,7 @@ A value between night 1 and night `ns.full` is a straight line from `.start` to 
 | `MARK` / `UNMARK` | `<id> <grid> <NATO type> <text> [reporter]` / `<id>` |
 | `MISSION` | `<type> <player>` – start an Antistasi mission the way Petros does |
 | `MEMBERS` | `<steam id> ...` – make them campaign members (queued until the campaign loads) |
+| `UNLOCK` | `<class> ...` or `mags <weapon> [text]` – unlimited in the arsenal, kept with the campaign from its next save; `mags` = every magazine the weapon takes, or those whose ammo class contains text (`556`) |
 | `MAFIA` | `<status|relocate|racket|reveal|hit|funds|playable> [arg]` – needs the Mafia extender |
 
 ## Log lines
@@ -155,6 +156,7 @@ A value between night 1 and night `ns.full` is a straight line from `.start` to 
 | `A3GM|ns|survived|n players|money m each|faction f` | the bonus at dawn |
 | `A3GM|support|zheli|<id>|<stage>|<player>|<detail>` | night helicopter: launched, aboard, landed, zombies, gone |
 | `A3GM|time|speed n`, `A3GM|time|set h:m` | clock changes |
+| `A3GM|unlock|n|<classes>` | arsenal unlocks |
 | `A3GM|weather|<phase>|...` | each weather phase |
 | `A3GM|night|outbreak|n towns` | an outbreak |
 
@@ -176,6 +178,7 @@ A value between night 1 and night `ns.full` is a straight line from `.start` to 
 | Test | What it proves |
 |---|---|
 | `bridge/tests/zheli.sqf` | the night helicopter spawns, flies in, lands, and its zombies get out at the door |
+| `bridge/tests/unlock.sqf` | after `UNLOCK mags CUP_arifle_M4A1`: every M4 magazine in the unlocked lists and unlimited in the arsenal |
 | `bridge/tests/nightscale.sqf` | night counting, every value at `.full`, darker nights, crates, the mission and survival bonuses, outbreak size |
 
 ```

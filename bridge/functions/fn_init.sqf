@@ -1868,6 +1868,34 @@ A3GM_fnc_mafia = {
     [_sub, _arg] call A3UE_fnc_mafiaCommand
 };
 
+// UNLOCK <class> ...: weapons, magazines, items or backpacks unlimited in the arsenal, the way Antistasi unlocks them
+// (kept with the campaign from its next save). UNLOCK mags <weapon> [text]: every magazine that weapon takes (its own list
+// and its magazine wells), or only those whose ammo class contains text ("556": 5.56 mm only; wells mix in other kinds). Classes that are not loaded are named in the result and left out.
+//   A3GM|unlock|<n>|<classes>
+A3GM_fnc_unlockList = {
+    private _ok = _this select { _x isEqualType "" && {isClass (configFile >> "CfgWeapons" >> _x) || {isClass (configFile >> "CfgMagazines" >> _x)} || {isClass (configFile >> "CfgVehicles" >> _x)}} };
+    private _bad = _this - _ok;
+    { [_x] call A3A_fnc_unlockEquipment } forEach _ok;
+    diag_log text format ["A3GM|unlock|%1|%2", count _ok, (_ok joinString ",") select [0, 900]];
+    [_ok isNotEqualTo [], format ["%1 unlocked: %2%3", count _ok, (_ok joinString ",") select [0, 700],
+        if (_bad isEqualTo []) then { "" } else { format ["; not loaded: %1", (_bad joinString ",") select [0, 150]] }]]
+};
+A3GM_fnc_unlock = {
+    // a number (the ammo text "556" sent as a number) counts as its text
+    private _args = (_this select { _x isEqualType 0 || {_x isEqualType "" && {_x != ""}} }) apply { if (_x isEqualType 0) then { str _x } else { _x } };
+    if (_args isEqualTo []) exitWith { [false, "class names, or mags <weapon>"] };
+    if (isNil "A3A_fnc_unlockEquipment") exitWith { [false, "Antistasi's arsenal is not loaded"] };
+    if (toLower (_args select 0) == "mags") exitWith {
+        private _w = _args param [1, ""];
+        if !(isClass (configFile >> "CfgWeapons" >> _w)) exitWith { [false, format ["no weapon class %1", _w]] };
+        private _only = toLower (_args param [2, ""]);
+        private _mags = (compatibleMagazines _w) select { _only in toLower getText (configFile >> "CfgMagazines" >> _x >> "ammo") };
+        if (_mags isEqualTo []) exitWith { [false, format ["%1 takes no magazine with '%2' in its ammo", _w, _only]] };
+        _mags call A3GM_fnc_unlockList
+    };
+    _args call A3GM_fnc_unlockList
+};
+
 A3GM_actions = createHashMapFromArray [
     ["SAY", A3GM_fnc_say],
     ["AIRDROP", A3GM_fnc_airdrop],
@@ -1894,6 +1922,7 @@ A3GM_actions = createHashMapFromArray [
     ["MAPEXPORT", A3GM_fnc_mapExport],
     ["MEMBERS", A3GM_fnc_members],
     ["MAFIA", A3GM_fnc_mafia],
+    ["UNLOCK", A3GM_fnc_unlock],
     // fn_tune.sqf (settings, state, clock) and fn_nightscale.sqf
     ["TUNE", A3GM_fnc_tune],
     ["SET", A3GM_fnc_set],
