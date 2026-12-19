@@ -29,6 +29,11 @@ private _gov = "prestigeOPFOR" call _stat; private _reb = "prestigeBLUFOR" call 
 ["towns", citiesX apply { [_x, (A3A_townData get _x) select [2, 2]] }] call CHRT_out;
 ["support", [_gov, _reb]] call CHRT_out;
 private _known = _gar apply { _x select 0 };
+// by kind: Antistasi sets roadblocks of its own at random roads on every load (control_*), so the total drifts
+private _kinds = [["airports", "airportsX"], ["military bases", "milbases"], ["resources", "resourcesX"], ["factories", "factories"], ["outposts", "outposts"], ["seaports", "seaports"], ["towns", "citiesX"], ["controls", "controlsX"]]
+	apply { [_x select 0, missionNamespace getVariable [_x select 1, []]] };
+private _rest = +markersX; { _rest = _rest - (_x select 1) } forEach _kinds;
+["kinds", (_kinds apply { [_x select 0, count (_x select 1)] }) + [["others", count _rest]]] call CHRT_out;
 ["campaign", [count markersX, markersX - _known - controlsX, server getVariable ["resourcesFIA", -1], "resourcesFIA" call _stat,
 	call _hcs, count allUnits, count vehicles]] call CHRT_out;
 "ok"

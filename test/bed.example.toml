@@ -54,6 +54,12 @@ live_name = "antistasi_server"
 build = []
 # Roads check command array, emits road followed by a vertical bar and a JSON array
 roads = []
+# The plan that command checks (JSON, roads: [{points}]); "roads" then refuses a plan that is not the build's
+roads_plan = ""
+# Log texts to wait for before "up" says ready
+ready_when = []
+# "overlay", or "bind": no overlay over the server's files (copies of the small parts, the rest read-only)
+storage = "overlay"
 # Filter for startup log lines
 log_lines = "chr_continued\\|north\\|ground|antistasi markers|A3GM\\|installed|chr_continued\\|antistasi\\|places"
 
