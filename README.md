@@ -2,14 +2,16 @@
 
 A private Arma 3 test server that an AI agent (or a person) drives from one command. It starts a
 server beside a live one, runs SQF on it and reads back what the script reports, runs packaged
-tests (AI drives, route planning, a campaign load, a soak), writes a report and stops itself when
-idle. It never changes the live server: it sees the live files through a copy-on-write overlay.
+tests (drives, walks, doors and ladders, route planning, ground heights, pictures from rays, a campaign
+load, garrisons and towns, frame rate), writes a report and stops itself when idle. It never changes the
+live server: it sees the live files through a copy-on-write overlay, or read-only (`storage = "bind"`).
 
 ```
 export CHR_BED_LIVE=<container name of the live server>
 test/bed.py up map --no-mod        # or: antistasi | live | inspect
 test/bed.py run my_script.sqf      # prints every [tag, data] call CHRT_out
 test/bed.py scenario drive 4500 9600 6100 7700
+test/bed.py scenario               # lists the packaged tests
 test/bed.py errors
 test/bed.py down
 ```
