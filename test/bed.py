@@ -1310,8 +1310,11 @@ def town_check(current, support, order=None):
     bad = [n for n, g, r in zip(order, gov, reb) if actual.get(n) != [g, r]]
     known = set(order)
     added = [n for n in names if n not in known]
-    return not bad, "towns %d (save %d), new to the save: %s, missing or different support: %s" % (
-        len(names), len(gov), ", ".join(added) or "none", ", ".join(bad) or "none")
+    # the save holds the values by position, without names: they can only be given back if new towns come last
+    moved = bad and added and names.index(added[0]) < len(order)
+    return not bad, "towns %d (save %d), new to the save: %s, missing or different support: %s%s" % (
+        len(names), len(gov), ", ".join(added) or "none", ", ".join(bad) or "none",
+        "; A NEW TOWN STANDS BEFORE OLD ONES: the save has no names, so support put back by position goes to the wrong towns" if moved else "")
 
 
 def kinds_text(now, base):
@@ -2043,6 +2046,8 @@ def selftest():
     assert town_check(current, support, ["A", "B"])[0]
     assert "New" in town_check(current, support, ["A", "B"])[1]
     assert not town_check(current, support)[0]
+    assert "STANDS BEFORE" in town_check([["A", [1, 2]], ["New", [3, 4]], ["B", [0, 0]]], support, ["A", "B"])[1]
+    assert "STANDS BEFORE" not in town_check([["A", [1, 2]], ["B", [9, 9]], ["New", [0, 0]]], support, ["A", "B"])[1]
     assert not town_check(current, support, ["A", "C"])[0]
     assert not town_check(current, [[0, 3], [2, 4]], ["A", "B"])[0]
     frames = dict(fps=42, lowest=37, initial=100, units=112, settled=False)
