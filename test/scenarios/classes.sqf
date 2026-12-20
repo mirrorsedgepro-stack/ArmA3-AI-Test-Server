@@ -3,7 +3,7 @@
 	private _n = _x; private _row = [_n, false, "", ""];
 	if ("\" in _n || { ".p3d" in toLower _n }) then {
 		private _o = createSimpleObject [_n, [0, 0, 1000]];
-		if (!isNull _o && { (getModelInfo _o) select 2 }) then { _row = [_n, true, "model", (_n splitString "\") param [0, ""]] };
+		if (!isNull _o && { ((getModelInfo _o) select 0) != "" }) then { _row = [_n, true, "model", (_n splitString "\") param [0, ""]] };      // a wrong path gives no object; the third value of getModelInfo is false for sound models too
 		deleteVehicle _o;
 	} else {
 		{

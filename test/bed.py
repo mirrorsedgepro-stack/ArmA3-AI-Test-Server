@@ -1576,6 +1576,23 @@ def s_topdown(a):
                    len(bad), "".join("; %s at %g,%g" % (p[2], *p[:2]) for p in bad[:10])), faults=bad[:500])
 
 
+def furniture_verdict(n, pieces, houses):
+    """-> (ok, text, the pieces at fault, the places taken)"""
+    from collections import Counter
+    c = Counter(p[1] for p in pieces); bad = [p for p in pieces if p[1] in ("missing", "off")]; taken = [[h[0], h[1]] + t for h in houses for t in h[3]]
+    return (len(pieces) == n and not bad and not taken, "%d pieces: %d standing, %d hung, %d missing, %d not on a surface; %d buildings around with %d places for men, %d taken%s%s" % (
+        len(pieces), c["standing"], c["hung"], c["missing"], c["off"], len(houses), sum(h[2] for h in houses), len(taken),
+        "".join("; %s %s %s (gap %s m)" % (p[0], p[2], p[1], p[3]) for p in bad[:8]), "".join("; place %s of %s holds %s" % (t[2], t[0], t[3]) for t in taken[:8])), bad, taken)
+
+
+def s_furniture(a):
+    """furniture FILE [--tol 0.06] [--keep] [--built VARIABLE]: builds the pieces of a file (interiors/tools/furnish.py emit) in their buildings and looks: is each one there, does each standing one touch a surface, is every place for men in the buildings around still free. --keep leaves them standing, for look. --built: make nothing, look at the last objects of the list in that mission variable, where the mod under test has built the file"""
+    with open(a[0]) as f: d = json.load(f)
+    out = scen("furniture", [[r[:11] for r in d["rows"]], d.get("hung", []), float(opt(a, "--tol", .06)), "--keep" in a, opt(a, "--built", ""), d.get("dip", [])], 600)[0]
+    ok, text, bad, taken = furniture_verdict(len(d["rows"]), [p for r in rows_of(out, "piece") for p in r], rows_of(out, "house"))
+    return verdict("furniture", ok, text, pieces=bad[:200], taken=taken[:100])
+
+
 def class_table(rows):
     return "\n".join("  ".join((("found  " if ok else "MISSING"), name, where, addon)).rstrip() for name, ok, where, addon in rows)
 
@@ -1928,7 +1945,7 @@ def s_landing(a):
 
 
 SCENARIOS = {f.__name__[2:]: f for f in (s_drive, s_routes, s_steer, s_walk, s_walkable, s_doors, s_ladder, s_drop, s_ground, s_onground, s_look, s_topdown,
-                                         s_site, s_town, s_markers, s_landing, s_standin, s_campaign, s_fps, s_soak, s_roads)}
+                                         s_site, s_town, s_markers, s_landing, s_standin, s_campaign, s_fps, s_soak, s_roads, s_furniture)}
 
 
 @lifecycle
@@ -2247,6 +2264,9 @@ def selftest():
     assert table[2] == "| B | C | SAFE | 900 | 100 | 90 | FAIL |" and table[-1] == "| old \\| one | pass | t |", table
     assert read_places(["1", "2", "Town", "3", "4", "--snap", "5"]) == [[1, 2], "Town", [3, 4]]
     assert log_lines(["a 1", "a password=x", "b", "a 2", "a 3"], "^a", 2) == (["a 2", "a 3"], 1)
+    ok, text, bad, taken = furniture_verdict(3, [[0, "standing", "a", 0.01], [1, "hung", "b", 1.2], [2, "off", "c", 0.3]], [["Land_x", [1, 2, 3], 4, [[2, "a"]]]])
+    assert not ok and bad == [[2, "off", "c", 0.3]] and taken == [["Land_x", [1, 2, 3], 2, "a"]] and "1 not on a surface" in text and "1 taken" in text
+    assert furniture_verdict(2, [[0, "standing", "a", 0], [1, "hung", "b", 1]], [])[0] and not furniture_verdict(3, [[0, "standing", "a", 0]], [])[0]
     print("selftest ok")
 
 
@@ -2270,7 +2290,7 @@ OPTIONS = {
     "lint": "--compile", "log": "--hc --tail --since-start",
     "status": "--all --json", "report": "--all", "doctor": "--fix",
     "survey": "--grid --objects --roads --json", "scan": "--grid --out", "verdicts": "--name --failed --json --markdown",
-    "ground": "--tol --sample --seed", "onground": "--within --ignore --mine", "look": "--at --fov --size --out",
+    "ground": "--tol --sample --seed", "onground": "--within --ignore --mine", "look": "--at --fov --size --out", "furniture": "--tol --keep --built",
     "topdown": "--step --forbid --allow --cover --outline", "standin": "--minutes --side --move --list", "town": "--seconds --list",
     "steer": "--file --class --speed --one-way --floor-tol --max-damage", "walk": "--z1 --z2 --limit --one-way --behaviour --trace",
     "walkable": "--z1 --z2 --step --drop --grid --margin", "doors": "--door --z --min-width --max-step", "ladder": "--z", "drop": "--floor",

@@ -1,0 +1,5 @@
+models
+furniture.json
+__pycache__/
+*.mp4
+out/
