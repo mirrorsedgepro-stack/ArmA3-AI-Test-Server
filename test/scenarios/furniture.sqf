@@ -1,8 +1,9 @@
 // Furniture in buildings: is every piece there, does each standing one touch a surface, are the buildings' own places for men still free?
-// _args: [rows, hung, tolerance m, keep, built]. built: name of a mission variable with a list of objects whose last ones are these pieces, made by the mod under test
+// _args: [rows, hung, tolerance m, keep, built, dip]. dip: [[row, metres], ...] added to the tolerance of those rows. built: name of a mission variable with a list of objects whose last ones are these pieces, made by the mod under test
 // (then nothing is made or removed here). row: [class or model path, x, y, z of the model centre in the world, dir x, y, z, up x, y, z, kind 0 simple / 1 full / 2 full without simulation]
 // hung: numbers of the rows that hang on a wall. Rows out: ["piece", [number, missing | standing | off | hung, name, gap to the nearest surface under it]], ["house", [class, position, places, [[place, piece], ...]]]
-_args params ["_rows", "_hung", "_tol", "_keep", ["_built", ""]];
+_args params ["_rows", "_hung", "_tol", "_keep", ["_built", ""], ["_dip", []]];
+private _dips = createHashMapFromArray _dip;      // row -> metres between the drawn surface it stands on and the solid one that is measured here
 { deleteVehicle _x } forEach (missionNamespace getVariable ["CHRT_furniture", []]); CHRT_furniture = [];
 private _list = missionNamespace getVariable [_built, []];
 if (_built != "" && { count _list < count _rows }) exitWith { ["piece", []] call CHRT_out; "ok" };
@@ -36,11 +37,14 @@ private _out = [];
 		// the middle and four points of its foot: the nearest thing under each, from 25 cm above its lowest point
 		private _gaps = [[0, 0], [0.35, 0.35], [-0.35, 0.35], [0.35, -0.35], [-0.35, -0.35]] apply {
 			private _p = _o modelToWorldWorld [(_c select 0) + (_x select 0) * ((_hi select 0) - (_lo select 0)), (_c select 1) + (_x select 1) * ((_hi select 1) - (_lo select 1)), _lo select 2];
-			private _h = lineIntersectsSurfaces [_p vectorAdd [0, 0, 0.25], _p vectorAdd [0, 0, -1.5], _o, objNull, true, 1, "GEOM", "VIEW"];
-			if (_h isEqualTo []) then { 9 } else { abs ((_p select 2) - (((_h select 0) select 0) select 2)) }
+			// the solid shape and the surface men walk on differ by up to 20 cm in some houses: the nearer one counts
+			selectMin (["GEOM", "ROADWAY"] apply {
+				private _h = lineIntersectsSurfaces [_p vectorAdd [0, 0, 0.25], _p vectorAdd [0, 0, -1.5], _o, objNull, true, 1, _x, "VIEW"];
+				if (_h isEqualTo []) then { 9 } else { abs ((_p select 2) - (((_h select 0) select 0) select 2)) }
+			})
 		};
 		private _g = selectMin _gaps;
-		_out pushBack [_i, if (_i in _hung) then { "hung" } else { ["standing", "off"] select (_g > _tol) }, _o call _name, [_g] call _round];
+		_out pushBack [_i, if (_i in _hung) then { "hung" } else { ["standing", "off"] select (_g > _tol + (_dips getOrDefault [_i, 0])) }, _o call _name, [_g] call _round];
 	};
 } forEach _made;
 ["piece", _out, 40] call _send;

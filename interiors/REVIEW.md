@@ -20,3 +20,10 @@ each drawn model against the drawn floor, its back against the drawn wall) for a
 Report a list, worst first: place file, item number and class, what is wrong, the picture that shows it,
 the exact change (new x, z, h, y). Then what you checked and what you could not. No finding is a valid
 result for a room. A fault the tool should have caught is a finding about the tool.
+
+## Many buildings of one type
+A file may name many hosts; its builder drew host 0 only. So: host 0 gets the full set of views; EVERY other host at least a plan and two eye-height views
+from opposite corners (`Place(name, host)`), looking for what differs: a neighbour's wall coming through, a thing of the map standing where a piece is.
+Fronts: test every chair, cabinet, fridge, locker, workbench, screen, bed and cash desk against its own geometry or a picture of it alone from both sides,
+never against the builder's word. In our first big round six of seven reviews found pieces facing the wall. Things on a table: a close view each.
+Write your changes into copies of the place files, run the tool's check on the copies, and hand back the copies: they can be adopted as they are.

@@ -17,3 +17,16 @@ floor, and one through the door as a man entering sees it. Look at every picture
 fix what is wrong and draw again until you would sign it off.
 
 Report: the files, objects per file, what each room is, every fault you could not fix, and what only the game can show. Say what you did not check.
+
+## Many buildings of one type
+A work list names the building types, every host point, the storeys' floor heights and a budget of pieces per building (`tools/audit.py` gives the raw list).
+- One place file per type, storey and layout, with every host of that layout in `"hosts"` and `"like"` set to part of the class name. Where a type has many
+  hosts, make two or three layouts and deal the hosts out, so neighbours differ. `check NAME` runs every host; all must end in OK. A host whose
+  neighbours get in the way (a wall through the room) goes into a file of its own.
+- Real buildings (kind 1) have walking lines for AI and places for men; the check keeps pieces 0.4 m and 0.3 m off them. In small rooms that leaves
+  the walls and corners: that is right. A storey that is only a corridor of walking lines, or rooms that are closed boxes on the plan, stay bare: say so.
+- Fronts cannot be guessed from a picture taken from one side. Proven for the base game (h is where model +z points): chairs and benches have the backrest
+  at +z, so the seat looks to h+180; fridges, office cabinets, lockers, workbenches, flat TVs, water coolers and ice boxes have their front at -z; the sofa's
+  seat and the glass-fronted bookcase look to +z; a cash desk's cashier stands at +z. For anything else, draw it alone from both sides first.
+- A bare model must be given by the path the game knows (`a3/<archive name with one _ as />/...`); the check refuses other spellings.
+- `draw` starts five worker processes by itself.

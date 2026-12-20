@@ -86,7 +86,7 @@ def lod(b,v,start):
     r=R(b,v,start); L={}
     L['proxies']=[]
     for _ in range(r.f('I')):
-        n=r.z(); m=r.f('12f'); r.p+=16; L['proxies'].append((n,m[9:12]))
+        n=r.z(); m=r.f('12f'); r.p+=16; L['proxies'].append((n,m))      # name, 3x3 turn (row vectors) + place: world = v @ turn + place
     n=r.f('I'); r.p+=4*n
     for _ in range(r.f('I')): n=r.f('I'); r.p+=4*n
     nv=r.f('I'); r.f('f'); r.f('II'); L['min']=r.f('3f'); L['max']=r.f('3f'); r.f('3f'); r.f('f')

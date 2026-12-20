@@ -11,6 +11,7 @@ tools/furnish.py plan 5000 5000 -1.0 plan.png   # the bare storey with a 1 m gri
 tools/furnish.py check example             # settle every piece, then measure
 tools/furnish.py draw example out/         # a picture from every view in the file, and the plan
 tools/film.py example out/example.mp4      # the room as a short film
+tools/audit.py 8.8                         # which buildings have rooms and nothing in them (8.8 = height of the street); `audit.py selftest 8.8 0` checks the tool on the example
 tools/furnish.py emit                      # all places -> furniture.json, only when no place has a fault
 ../test/bed.py scenario furniture furniture.json     # the same pieces in the real game
 ```
@@ -20,6 +21,15 @@ The film of the example room: [docs/media/interiors-example.mp4](../docs/media/i
 Needs Python 3.11+ with numpy, scipy, matplotlib and Pillow; the film also needs moderngl (an EGL-capable
 graphics card or Mesa) and imageio-ffmpeg. `furnish.py selftest` runs without the game's files;
 `furnish.py selftest example` also proves that the wall test fails when it should.
+
+What the check knows that a picture from one side does not show:
+- A piece stands on the surface the game DRAWS (a drawn floor or table top is often 2 to 5 cm off the solid one). `emit` writes that offset
+  per piece as `dip`, and `test/bed.py scenario furniture` allows for it when it measures against the solid surface in the game.
+- The fixtures a building draws besides its own shape (radiators, basins, stacks of bricks) count as part of it.
+- A piece on a walking line of AI soldiers or on a place for men of a real building, a thing that fell off its table, a model path the game
+  does not know: each is a fault.
+- `check` runs every building a place file names; `audit.py` lists every building of the city with the roofed floor a man reaches from the
+  street and what stands there, so a whole city can be worked through type by type (BRIEF.md and REVIEW.md, "Many buildings of one type").
 
 ## How it works
 

@@ -1588,7 +1588,7 @@ def furniture_verdict(n, pieces, houses):
 def s_furniture(a):
     """furniture FILE [--tol 0.06] [--keep] [--built VARIABLE]: builds the pieces of a file (interiors/tools/furnish.py emit) in their buildings and looks: is each one there, does each standing one touch a surface, is every place for men in the buildings around still free. --keep leaves them standing, for look. --built: make nothing, look at the last objects of the list in that mission variable, where the mod under test has built the file"""
     with open(a[0]) as f: d = json.load(f)
-    out = scen("furniture", [[r[:11] for r in d["rows"]], d.get("hung", []), float(opt(a, "--tol", .06)), "--keep" in a, opt(a, "--built", "")], 600)[0]
+    out = scen("furniture", [[r[:11] for r in d["rows"]], d.get("hung", []), float(opt(a, "--tol", .06)), "--keep" in a, opt(a, "--built", ""), d.get("dip", [])], 600)[0]
     ok, text, bad, taken = furniture_verdict(len(d["rows"]), [p for r in rows_of(out, "piece") for p in r], rows_of(out, "house"))
     return verdict("furniture", ok, text, pieces=bad[:200], taken=taken[:100])
 
