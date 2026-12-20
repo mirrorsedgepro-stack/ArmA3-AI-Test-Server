@@ -174,12 +174,14 @@ A value between night 1 and night `ns.full` is a straight line from `.start` to 
 
 The two compile errors of the Nimitz mod are still logged at each start: they come before the repair.
 
-## A site on a roof (`fn_roofsite.sqf`)
+## Sites on a roof (`fn_roofsite.sqf`)
 
 A marker has no height: Antistasi puts a site's flag, its men and everyone who fast travels there on the terrain.
 In the Walled City that is a sewer 54 m under the hospital roof `outpost_32` stands on. The function lifts them to
-the roof as they appear; a vehicle goes to the site's vehicle place in the street. Whoever walks into the sewer is
-left alone (only a jump of more than 100 m counts as an arrival). `A3GM_roofsites` holds the spot and its height.
+the roof as they appear: the first men to fixed posts, which they hold (AI finds no path on a roof), the rest to open
+ground beside it. A vehicle goes to the site's vehicle place. Whoever walks in below is left alone (only a jump of
+more than 100 m counts as an arrival). Another server addon adds its own sites to `A3GM_roofsites`; the format is in
+the file.
 
 ## Adding a command
 
@@ -203,7 +205,7 @@ left alone (only a jump of more than 100 m counts as an arrival). `A3GM_roofsite
 | `bridge/tests/arsenal_owned.sqf` | `UNLOCK owned`: every counted arsenal item ends up unlimited, or in stock at the threshold when the campaign's rules keep it limited |
 | `bridge/tests/uav.sqf` | the caller's terminal connects to the support UAV, which leaves its loiter for a waypoint added later |
 | `bridge/tests/modfix.sqf` | the Nimitz functions, deck and flag; FP-1 drones clear high ground the old autopilot hits, and leave a loiter |
-| `bridge/tests/roofsite.sqf` | the roof outpost: fast travel, flag and men end on the roof and stay alive; a man walking in the sewer is left there |
+| `bridge/tests/roofsite.sqf` | every roof outpost: fast travel, flag and men end on the roof and stay alive; a man walking in the sewer is left there |
 | `bridge/tests/textnumbers.sqf` | MORTAR, FIREMISSION, WEATHER and QRF read numbers sent as text and refuse words |
 | `bridge/tests/nightscale.sqf` | night counting, every value at `.full`, darker nights, crates, the mission and survival bonuses, outbreak size |
 
