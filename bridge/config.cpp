@@ -21,6 +21,7 @@ class CfgFunctions {
             class strike { postInit = 1; };
             class gift { postInit = 1; };
             class respoint { preInit = 1; };
+            class roofsite { postInit = 1; };
             class weathercycle { postInit = 1; };
             class zheli { postInit = 1; };
             class boss { postInit = 1; };

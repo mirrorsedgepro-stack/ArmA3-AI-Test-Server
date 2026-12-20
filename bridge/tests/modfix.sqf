@@ -1,7 +1,7 @@
 // Repairs of other mods (fn_modfix.sqf): test/bed.py run bridge/tests/modfix.sqf 400
 // 1. Nimitz: both functions exist, and on a campaign with a carrier its flag shows the rebels' texture.
 // 2. FP-1 over high ground: four drones on routes where the mod's autopilot, worked out from its own numbers
-//    (150 m over the ground, 300 m look ahead, 5 m/s climb), hits a slope. All must get over.
+//    (150 m over the ground, 300 m look ahead, 5 m/s climb), hits a slope that can be cleared at its climb rate. All must get over.
 // 3. FP-1 with MOVE behind a LOITER: the loiter is reached, then left.
 // On a bridge without fn_modfix they fail: that is the fault they repair.
 // Prints step|[name, pass, text]; the value is PASS or FAIL.
@@ -35,7 +35,18 @@ private _hits = {
     };
     _r
 };
+// can it be cleared at all, climbing at 5 m/s (51 m/s forward) from the start, 75 m up?
+private _clear = {
+    params ["_from", "_dir", "_len"];
+    private _z = 75 + (0 max getTerrainHeightASL _from);
+    private _can = true;
+    for "_s" from 0 to _len step 100 do {
+        if ((0 max getTerrainHeightASL (_from getPos [_s, _dir])) + 30 > _z + 5 * _s / 51) exitWith { _can = false };
+    };
+    _can
+};
 private _routes = [];
+isNil {   // in one go: a scheduled script gets 3 ms a frame
 for "_x0" from 1500 to worldSize - 1500 step 700 do {
     for "_y0" from 1500 to worldSize - 1500 step 700 do {
         {
@@ -44,10 +55,11 @@ for "_x0" from 1500 to worldSize - 1500 step 700 do {
                 && {_routes findIf { (_x select 0) distance2D [_x0, _y0] < 2500 } < 0}) then {
                 private _h = [[_x0, _y0], _x, 5000] call _hits;
                 // not a wall right after the start: 2 km for the climb
-                if (_h > 2000) then { _routes pushBack [[_x0, _y0], _x, _h] };
+                if (_h > 2000 && {[[_x0, _y0], _x, 5000] call _clear}) then { _routes pushBack [[_x0, _y0], _x, _h] };
             };
         } forEach [0, 45, 90, 135, 180, 225, 270, 315];
     };
+};
 };
 ["routes", _routes] call CHRT_out;
 private _launch = {

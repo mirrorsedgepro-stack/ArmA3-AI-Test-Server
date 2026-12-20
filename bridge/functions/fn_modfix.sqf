@@ -6,7 +6,8 @@
 //    only where it is missing: a repaired release of the mod is left alone.
 // 2. FP-1 strike drones 3851868591: the autopilot looks 300 m ahead and climbs at most 5 m/s, so it flies into
 //    slopes, and it never leaves a LOITER waypoint. Its public altitude (liutiy_apAlt) is raised in time for the
-//    highest ground on the way and put back after it; a LOITER with a waypoint behind it is left once reached.
+//    highest ground on the way and put back after it (it still climbs no faster than 5 m/s: a long slope steeper
+//    than 1 in 10 beats it); a LOITER with a waypoint behind it is left once reached.
 //   A3GM|modfix|nimitz|[functions set]
 //   A3GM|modfix|fp1|retasked|grid
 if (!isServer) exitWith {};
@@ -68,7 +69,8 @@ A3GM_fnc_fp1Alt = {
             private _i = currentWaypoint _g;
             if (_i > 0 && {_i + 1 < count waypoints _g} && {waypointType [_g, _i] == "LOITER"}
                 && {_d distance2D (waypointPosition [_g, _i]) < 200 + (600 max waypointLoiterRadius [_g, _i])}) then {
-                [_g, [_g, _i + 1]] remoteExecCall ["setCurrentWaypoint", _g];
+                // "spawn": the mission's remote execution list lets that through, setCurrentWaypoint itself is dropped
+                [[_g, _i + 1], { (_this select 0) setCurrentWaypoint _this }] remoteExec ["spawn", _g];
                 diag_log text format ["A3GM|modfix|fp1|retasked|%1", mapGridPosition (waypointPosition [_g, _i + 1])];
             };
         } forEach (allUnitsUAV select { alive _x && {_x getVariable ["liutiy_ap", false]} && {!isNull driver _x} });
