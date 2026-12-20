@@ -1,9 +1,9 @@
 # Script errors the copy of the live server is known to log (part of the text is enough). One per line.
-# Nimitz support mod on Arma 2.22: getFlagTexture typo (reported to the owner 2026-12-13)
+# Nimitz support mod on Arma 2.22: getFlagTexture typo. Repaired by the bridge's fn_modfix after these lines are logged
 a3ue_nimitz_support\addons\core\functions\fn_initDeckObjectsClient.sqf
 a3ue_nimitz_support\addons\core\functions\fn_applyFactionFlag.sqf
 a3ue_nimitz_fnc_applyfactionflag
 # the game's own High Command module
 A3\modules_f\HC\data\scripts\hc.sqf
-# only on the test copy: a campaign loaded with nobody connected
+# a campaign loaded with nobody connected (the test copy, and live since the campaign loads by itself): harmless, Antistasi's own check
 fn_nearestFriendlyMarker.sqf

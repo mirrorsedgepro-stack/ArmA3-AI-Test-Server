@@ -105,7 +105,7 @@ W = C["workshop"]
 SIZE, FILES, TICK = 262144, 20000, 2             # command queue, must match test/mission/init.sqf
 # diag_log cuts a line at about 1,000 characters: long values go out in numbered parts and are joined here
 PRE = '''private _chrtOut = {
-	params ["_t", "_v"];
+	params ["_t", ["_v", "<nil>"]];
 	private _s = if (_v isEqualType "") then { _v } else { str _v };
 	isNil {
 		CHRT_seq = (missionNamespace getVariable ["CHRT_seq", 0]) + 1;
@@ -556,6 +556,8 @@ def start(profile, mod=None, bridge=None, workshop=(), hc=0, idle=20, localmod=(
     for kind, dirs in ("x", localmod), ("s", servermod):      # mod folders of ours (with addons/), copied into the test copy
         for n, d in enumerate(dirs):
             to = "@chrt_%s%d" % (kind, n)
+            own = "servermods/" + os.path.basename(os.path.abspath(d))      # the live server has one of this name: ours takes its place
+            if kind == "s" and live and os.path.isdir(M + "/" + own): to = own
             sudo("rm", "-rf", M + "/" + to); sudo("cp", "-r", d, M + "/" + to); sudo("chown", "-R", OWNER, M + "/" + to)
             local[to] = dict(dir=os.path.abspath(d), newest=newest(d)); print("%s: %s, newest file %s" % (to, d, local[to]["newest"]))
             if kind == "x": extra += ";" + to
@@ -846,7 +848,8 @@ def run(code, timeout=600, label="script", args=None, hc=0, on_row=None, stop="o
     if not st or not running(): sys.exit("the test bed is not up: test/bed.py up <profile>")
     tok = "%d-%d" % (os.getpid(), time.time() * 1000 % 10**9); rid = "//ID " + tok
     on = "hc%d" % hc if hc else "server"; name = NAME + ("-" + on if hc else ""); on_row = on_row or ON_ROW
-    text = PRE.replace("TOK", tok).replace("ARGSQF", "" if args is None else a3gm.sqf(args)) + strip_comments(code).replace("call CHRT_out", "call _chrtOut") + POST
+    own = strip_comments(code).replace("call CHRT_out", "call _chrtOut")
+    text = PRE.replace("TOK", tok).replace("ARGSQF", "" if args is None else a3gm.sqf(args)) + own + POST
     body = (hc_body(rid, text, hc_owner(hc)) if hc else rid + "\n" + text).encode()
     script = save_script(st["run"], code, label)
     record = lambda lines, started, outcome, result=None: record_command(st, label, script, tok, t0, lines, started, outcome, result, on, args)
@@ -870,7 +873,7 @@ def run(code, timeout=600, label="script", args=None, hc=0, on_row=None, stop="o
             if b is not None: break
             for e in split_new(parse_errors(mine), st["profile"]):
                 if e not in told: told.append(e); print("ERROR after %d s: %s" % (time.time() - t0, e), file=sys.stderr, flush=True)
-            if told and (stop == "any" or stop == "own" and own_error(mine, text)):
+            if told and (stop == "any" or stop == "own" and own_error(mine, own)):
                 if last_look:                      # one more poll first: some errors do not stop the script
                     record(mine, True, "script error")
                     print("the script stopped on an error", file=sys.stderr); sys.exit(4)
@@ -1514,13 +1517,22 @@ def rays(mode, frm, at, how):
     return w, h, join_rows(rows_of(rows, "p"), h), rows_of(rows, "things")[0], rows_of(rows, "took")[0]
 
 
+LOOKS = (("flag", (40, 90, 220)), ("^[tbcd]_|^b_|tree|bush|ficus|grass", (62, 98, 46)), ("rock|cliff|boulder", (118, 112, 104)),
+         ("cargo_(tower|patrol|house)", (122, 92, 56)), ("fortress|castle|cobble|pier|canal|stone", (150, 137, 115)), ("road|asphalt|sidewalk", (92, 92, 96)))
+
+
+def natural(name, kind):
+    """A colour a person would expect for a thing, None for one its name says nothing about."""
+    return next((c for k, c in LOOKS if "object" in kind and re.search(k, name, re.I)), None)
+
+
 def paint(w, h, pixels, things, by_thing, path):
     """Rays -> a PNG. Colour by kind (look) or by what was hit (topdown), light by the slope of the surface and the distance."""
     import colorsys, zlib
     Image, _ = pillow()
     if not Image: return
-    kinds = {"sky": (150, 185, 220), "ground": (125, 135, 85), "water": (50, 95, 150), "map object": (190, 180, 165), "added object": (215, 120, 60)}
-    colour = [tuple(int(255 * v) for v in colorsys.hsv_to_rgb(zlib.crc32(n.encode()) % 360 / 360, 0.6, 0.95)) if by_thing and "object" in k else kinds[k] for n, k in things]
+    kinds = {"sky": (150, 185, 220), "ground": (125, 135, 85), "water": (50, 95, 150), "map object": (190, 180, 165), "added object": (215, 120, 60), "person": (235, 45, 35)}
+    colour = [tuple(int(255 * v) for v in colorsys.hsv_to_rgb(zlib.crc32(n.encode()) % 360 / 360, 0.6, 0.95)) if by_thing and "object" in k else natural(n, k) or kinds[k] for n, k in things]
     img = Image.new("RGB", (w, h))
     for y, row in enumerate(pixels):
         for x, (dm, light, t) in enumerate(row):
@@ -1529,7 +1541,7 @@ def paint(w, h, pixels, things, by_thing, path):
 
 
 def s_look(a):
-    """look X Y Z --at X Y Z [--fov 70] [--size 160x90] [--out FILE.png]: a rough picture (shapes, no textures) from one point to another, heights above sea level; added objects are orange. topdown is the same from straight above"""
+    """look X Y Z --at X Y Z [--fov 70] [--size 160x90] [--out FILE.png]: a rough picture (shapes, no textures) from one point to another, heights above sea level; people are red, flags blue, trees green, other added objects orange. topdown is the same from straight above"""
     w, h = (int(v) for v in opt(a, "--size", "160x90").split("x")); path = opt(a, "--out") or "%s/look-%s.png" % (state()["run"], time.strftime("%H%M%S"))
     at = [float(v) for v in opt(a, "--at", many=True)]
     if len(at) != 3: sys.exit("--at needs X Y Z")
@@ -1899,8 +1911,24 @@ def s_markers(a):
     return good
 
 
+def judge_landing(name, bad, n, deep, example):
+    """Trees on a slope give a stray hit, so up to a quarter of the landings may look covered."""
+    if not n: return False, "no empty place within 50 m to land on"
+    return bad * 4 <= n, "%d of %d landings under something in dug-out ground%s" % (bad, n, ", up to %.0f m below it, e.g. at %g,%g" % (deep, *example) if bad else "")
+
+
+def s_landing(a):
+    """landing [MARKER ...]: where fast travel puts a player at a site (every site but roadblocks without names): fails when he lands on dug-out ground with a floor above him, as in a sewer. A base that is underground on purpose fails too"""
+    rows = rows_of(campaign_rows("landing", a, 110)[0], "landing"); good = True
+    for r in rows:
+        ok, text = judge_landing(*r)
+        if a or not ok: good &= verdict("landing " + r[0], ok, text)
+    if not a: good &= verdict("landing", good, "%d sites checked" % len(rows))
+    return good
+
+
 SCENARIOS = {f.__name__[2:]: f for f in (s_drive, s_routes, s_steer, s_walk, s_walkable, s_doors, s_ladder, s_drop, s_ground, s_onground, s_look, s_topdown,
-                                         s_site, s_town, s_markers, s_standin, s_campaign, s_fps, s_soak, s_roads)}
+                                         s_site, s_town, s_markers, s_landing, s_standin, s_campaign, s_fps, s_soak, s_roads)}
 
 
 @lifecycle
@@ -2145,6 +2173,8 @@ def selftest():
     for lines in polls:
         for seq, tag, text in fresh(lines, "7", seen): seen = seq; got.append((tag, text))
     assert got == [("a", "1"), ("b", "hello"), ("c", "3")]
+    assert natural("Flag_NATO_F", "added object") == (40, 90, 220) and natural("Land_Shed", "map object") is None and natural("ground", "ground") is None
+    assert judge_landing("a", 3, 12, 8, [1, 2])[0] and not judge_landing("a", 4, 12, 35, [1, 2])[0] and not judge_landing("a", 0, 0, 0, [])[0]
     err = [" 1:00:00 Error in expression <e;", "private _a = _nope + 1;", "sleep 60;>", " 1:00:00   Error position: <_nope + 1;>", " 1:00:00   Error Undefined variable"]
     assert own_error(err, "private _b = 2; private _e;\nprivate _a =  _nope + 1;\n sleep 60; true") and not own_error(err, "private _a = 1;")
     assert run_args(None, ["4500", "-9.5", "outpost_1", "true"]) == [4500, -9.5, "outpost_1", True] and run_args('{"a":1}', None) == {"a": 1} and run_args(None, None) is None
@@ -2244,7 +2274,7 @@ OPTIONS = {
     "topdown": "--step --forbid --allow --cover --outline", "standin": "--minutes --side --move --list", "town": "--seconds --list",
     "steer": "--file --class --speed --one-way --floor-tol --max-damage", "walk": "--z1 --z2 --limit --one-way --behaviour --trace",
     "walkable": "--z1 --z2 --step --drop --grid --margin", "doors": "--door --z --min-width --max-step", "ladder": "--z", "drop": "--floor",
-    "site": "--from --where --floor", "markers": "--point", "fps": "--minutes --at --load --against --min-ratio", "campaign": "", "soak": "",
+    "site": "--from --where --floor", "markers": "--point", "landing": "", "fps": "--minutes --at --load --against --min-ratio", "campaign": "", "soak": "",
     "drive": "--snap --class --limit --one-way --hc --facing-away --behaviour --passenger --max-off",
     "routes": "--snap --behaviour --max-off", "roads": "--max-height-error",
 }

@@ -15,11 +15,13 @@ class CfgFunctions {
         class main {
             file = "\a3gm\functions";
             class tune { preInit = 1; };
+            class modfix { preInit = 1; };
             class init { postInit = 1; };
             class night { postInit = 1; };
             class strike { postInit = 1; };
             class gift { postInit = 1; };
             class respoint { preInit = 1; };
+            class roofsite { postInit = 1; };
             class weathercycle { postInit = 1; };
             class zheli { postInit = 1; };
             class boss { postInit = 1; };
