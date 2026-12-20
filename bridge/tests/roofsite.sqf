@@ -1,6 +1,6 @@
 // The outposts on roofs (fn_roofsite.sqf): test/bed.py run bridge/tests/roofsite.sqf 200
 // At every site a stand-in rebel is set down the way fast travel does it (terrain height, 10 m from the marker): he must
-// end on the roof; the flag and the men Antistasi makes there must be up too, and alive and not fallen 45 s later.
+// end on the roof, or stay where he is at a site in the street; the flag and the men Antistasi makes there must be up too, and alive and not fallen 45 s later.
 // A soldier who walks in the sewer under the first site must be left there. Prints step|[name, pass, text]; the value is PASS or FAIL.
 if (isNil "serverInitDone") exitWith { ["step", ["campaign", false, "no campaign: run scenario campaign first"]] call CHRT_out; "FAIL" };
 private _ok = true;
@@ -20,7 +20,7 @@ private _below = _us apply { round (_x call _h) };
 sleep 3;
 {
     _x params ["_site", "_at"]; private _u = _us select _forEachIndex;
-    ["fast travel " + _site, abs ((_u call _h) - (_at select 2)) < 1 && {_u distance2D _at < 4}, format ["set down at %1 m, 3 s later at %2 m (roof %3 m), %4 m from the spot", _below select _forEachIndex, round (_u call _h), _at select 2, round (_u distance2D _at)]] call _step;
+    ["fast travel " + _site, abs ((_u call _h) - (_at select 2)) < 1 && {_u distance2D _at < ([60, 4] select (_below select _forEachIndex < (_at select 2) - 5))}, format ["set down at %1 m, 3 s later at %2 m (roof %3 m), %4 m from the spot", _below select _forEachIndex, round (_u call _h), _at select 2, round (_u distance2D _at)]] call _step;
     _u setVariable ["spawner", true, true];
 } forEach _all;
 // a rebel site's men appear for real players and enemies only, so ask for them the way Antistasi's own missions do

@@ -69,8 +69,9 @@ A3GM_fnc_fp1Alt = {
             private _i = currentWaypoint _g;
             if (_i > 0 && {_i + 1 < count waypoints _g} && {waypointType [_g, _i] == "LOITER"}
                 && {_d distance2D (waypointPosition [_g, _i]) < 200 + (600 max waypointLoiterRadius [_g, _i])}) then {
-                // "spawn": the mission's remote execution list lets that through, setCurrentWaypoint itself is dropped
-                [[_g, _i + 1], { (_this select 0) setCurrentWaypoint _this }] remoteExec ["spawn", _g];
+                // "spawn" to the owner's number: the mission's remote execution list drops setCurrentWaypoint itself, and a
+                // group as the target is dropped without a word
+                [[_g, _i + 1], { (_this select 0) setCurrentWaypoint _this }] remoteExec ["spawn", groupOwner _g];
                 diag_log text format ["A3GM|modfix|fp1|retasked|%1", mapGridPosition (waypointPosition [_g, _i + 1])];
             };
         } forEach (allUnitsUAV select { alive _x && {_x getVariable ["liutiy_ap", false]} && {!isNull driver _x} });

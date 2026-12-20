@@ -1517,7 +1517,7 @@ def rays(mode, frm, at, how):
     return w, h, join_rows(rows_of(rows, "p"), h), rows_of(rows, "things")[0], rows_of(rows, "took")[0]
 
 
-LOOKS = (("soldier|_man_|survivor|loadout", (235, 45, 35)), ("flag", (40, 90, 220)), ("^[tbcd]_|^b_|tree|bush|ficus|grass", (62, 98, 46)), ("rock|cliff|boulder", (118, 112, 104)),
+LOOKS = (("flag", (40, 90, 220)), ("^[tbcd]_|^b_|tree|bush|ficus|grass", (62, 98, 46)), ("rock|cliff|boulder", (118, 112, 104)),
          ("cargo_(tower|patrol|house)", (122, 92, 56)), ("fortress|castle|cobble|pier|canal|stone", (150, 137, 115)), ("road|asphalt|sidewalk", (92, 92, 96)))
 
 
@@ -1531,7 +1531,7 @@ def paint(w, h, pixels, things, by_thing, path):
     import colorsys, zlib
     Image, _ = pillow()
     if not Image: return
-    kinds = {"sky": (150, 185, 220), "ground": (125, 135, 85), "water": (50, 95, 150), "map object": (190, 180, 165), "added object": (215, 120, 60)}
+    kinds = {"sky": (150, 185, 220), "ground": (125, 135, 85), "water": (50, 95, 150), "map object": (190, 180, 165), "added object": (215, 120, 60), "person": (235, 45, 35)}
     colour = [tuple(int(255 * v) for v in colorsys.hsv_to_rgb(zlib.crc32(n.encode()) % 360 / 360, 0.6, 0.95)) if by_thing and "object" in k else natural(n, k) or kinds[k] for n, k in things]
     img = Image.new("RGB", (w, h))
     for y, row in enumerate(pixels):
@@ -2173,7 +2173,7 @@ def selftest():
     for lines in polls:
         for seq, tag, text in fresh(lines, "7", seen): seen = seq; got.append((tag, text))
     assert got == [("a", "1"), ("b", "hello"), ("c", "3")]
-    assert natural("I_Soldier_F", "added object") == (235, 45, 35) and natural("Land_Shed", "map object") is None and natural("ground", "ground") is None
+    assert natural("Flag_NATO_F", "added object") == (40, 90, 220) and natural("Land_Shed", "map object") is None and natural("ground", "ground") is None
     assert judge_landing("a", 3, 12, 8, [1, 2])[0] and not judge_landing("a", 4, 12, 35, [1, 2])[0] and not judge_landing("a", 0, 0, 0, [])[0]
     err = [" 1:00:00 Error in expression <e;", "private _a = _nope + 1;", "sleep 60;>", " 1:00:00   Error position: <_nope + 1;>", " 1:00:00   Error Undefined variable"]
     assert own_error(err, "private _b = 2; private _e;\nprivate _a =  _nope + 1;\n sleep 60; true") and not own_error(err, "private _a = 1;")

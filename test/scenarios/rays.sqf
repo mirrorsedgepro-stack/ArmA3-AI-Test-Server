@@ -1,11 +1,11 @@
 // A picture from rays. _args: ["top", [x, y], [half width, half height], [step]] straight down, or ["eye", from, at (both above sea level), [field of view deg, columns, rows]]
-// Rows, top line first: ["p", [line, [[distance dm, light 0-99, thing], ...]]]; then ["things", [[name, kind], ...]]; kinds: sky, ground, water, map object, added object
+// Rows, top line first: ["p", [line, [[distance dm, light 0-99, thing], ...]]]; then ["things", [[name, kind], ...]]; kinds: sky, ground, water, person, map object, added object
 _args params ["_mode", "_from", "_at", "_how"];
 private _things = [["sky", "sky"], ["ground", "ground"], ["water", "water"]]; private _index = createHashMap; private _known = createHashMap;
 private _kind = {
 	private _k = hashValue _this;
 	if (_k in _index) exitWith { _index get _k };
-	private _e = [_this call _name, ["added object", "map object"] select (_this in nearestTerrainObjects [_this, [], 1, false, true])];
+	private _e = [_this call _name, if (_this isKindOf "CAManBase") then { "person" } else { ["added object", "map object"] select (_this in nearestTerrainObjects [_this, [], 1, false, true]) }];
 	private _i = _things find _e; if (_i < 0) then { _i = _things pushBack _e };
 	_index set [_k, _i]; _i
 };
