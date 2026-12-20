@@ -1966,7 +1966,8 @@ def download(ids):
                         "-v", M + ":/home/container", "-w", "/opt/arma3", *RUNTIME,
                         *(["-e", "FEX_APP_DATA_LOCATION=/tmp/fex-data/"] if C["entrypoint"] == "FEX" else []),
                         IMAGE, "/usr/bin/python3", "-c",
-                        "import workshop; workshop.download(%r); [workshop.lowercase_dir(workshop.ARMA_DIR + '/' + workshop.WORKSHOP + m) for m in %r]" % (list(ids), list(ids))],
+                        # every item, not only the ones asked for: SteamCMD also updates other items that have a new version, with their mixed-case names
+                        "import os, workshop; workshop.download(%r); d = workshop.ARMA_DIR + '/' + workshop.WORKSHOP; [workshop.lowercase_dir(d + m) for m in os.listdir(d)]" % (list(ids),)],
                        env=dict(os.environ, STEAM_USER=user))
     sys.exit(r.returncode)
 
