@@ -16,7 +16,10 @@ test/bed.py errors
 test/bed.py down
 ```
 
-`docs/TESTBED.md` is the manual. Several beds can run side by side with `CHR_BED_SLOT=2` (or any positive integer without leading zeros).
+`docs/TESTBED.md` is the manual. `interiors/` furnishes buildings from the game's model files, checks and films the rooms
+without a server, and proves them on the bed ([interiors/README.md](interiors/README.md)).
+
+ Several beds can run side by side with `CHR_BED_SLOT=2` (or any positive integer without leading zeros).
 
 ## What it expects
 
