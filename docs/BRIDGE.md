@@ -33,7 +33,8 @@ It prints the result (`ok|...` exit 0, `fail|...` exit 1; exit 2 when no result 
 `--selftest` checks the argument encoding without a server.
 
 Every action that takes a number also takes it as text (`"4"`), because some senders (OVERLORD's typed
-commands) send every argument as text.
+commands) send every argument as text. Map grids and Steam ids must arrive as text: `a3gm.py` sends whole
+numbers of four or more digits that way, so `065123` keeps its zero.
 
 ## Building
 
@@ -157,8 +158,20 @@ A value between night 1 and night `ns.full` is a straight line from `.start` to 
 | `A3GM|support|zheli|<id>|<stage>|<player>|<detail>` | night helicopter: launched, aboard, landed, zombies, gone |
 | `A3GM|time|speed n`, `A3GM|time|set h:m` | clock changes |
 | `A3GM|unlock|n|<classes>` | arsenal unlocks |
+| `A3GM|modfix|nimitz|<functions>` | the functions of the Nimitz support mod that did not compile and were put right |
+| `A3GM|modfix|fp1|retasked|<grid>` | an FP-1 drone left its loiter for the waypoint behind it |
 | `A3GM|weather|<phase>|...` | each weather phase |
 | `A3GM|night|outbreak|n towns` | an outbreak |
+
+## Repairs of other mods (`fn_modfix.sqf`)
+
+| Mod | Fault | Repair |
+|---|---|---|
+| [A3UE] Nimitz Support 3840985912 | `getFlagTexture` is not a command: `applyFactionFlag` and `initDeckObjectsClient` do not compile, so the carrier's flag keeps the wrong texture and no player gets the deck menus | the mod's own files, with the word put right, on the server and every client; only while the functions are missing |
+| FP-1 strike drones 3851868591 | the autopilot looks 300 m ahead and climbs 5 m/s at most: it flies into slopes | its altitude setting is raised in time to clear the ground ahead by 80 m, then put back; the operator's own setting is the floor |
+| the same | a LOITER waypoint is never left | once reached, the drone goes on when there is a waypoint behind it |
+
+The two compile errors of the Nimitz mod are still logged at each start: they come before the repair.
 
 ## Adding a command
 
@@ -181,6 +194,7 @@ A value between night 1 and night `ns.full` is a straight line from `.start` to 
 | `bridge/tests/unlock.sqf` | after `UNLOCK mags CUP_arifle_M4A1`: every M4 magazine in the unlocked lists and unlimited in the arsenal |
 | `bridge/tests/arsenal_owned.sqf` | `UNLOCK owned`: every counted arsenal item ends up unlimited, or in stock at the threshold when the campaign's rules keep it limited |
 | `bridge/tests/uav.sqf` | the caller's terminal connects to the support UAV, which leaves its loiter for a waypoint added later |
+| `bridge/tests/modfix.sqf` | the Nimitz functions, deck and flag; FP-1 drones clear high ground the old autopilot hits, and leave a loiter |
 | `bridge/tests/nightscale.sqf` | night counting, every value at `.full`, darker nights, crates, the mission and survival bonuses, outbreak size |
 
 ```

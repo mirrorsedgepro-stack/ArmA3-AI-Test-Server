@@ -4,7 +4,8 @@
   a3gm.py --container chrtest ACTION [ARG ...]     the test server (docker exec, result from docker logs)
   a3gm.py --spool DIR ACTION [ARG ...]             a server whose spool folder is DIR (DIR/inbox, DIR/arma.log)
 
-ARG: a number (4, 0.5) or true/false is sent as that type; [..] as an array (JSON); anything else as text.
+ARG: a number (4, 0.5) or true/false is sent as that type; [..] as an array (JSON); anything else, and whole
+numbers of four or more digits (map grids, Steam ids), as text.
 Prints `ok|detail` or `fail|reason` and exits 0 or 1; exit 2 if no result came within --timeout seconds
 (default 30). The bridge runs only the actions in its whitelist; see docs/BRIDGE.md.
 """
@@ -43,6 +44,11 @@ def arg(s):
         return s
 
 
+def command_arg(s):
+    """arg(), but a map grid (065123) or a Steam id stays text. Actions that want a number read it from text too."""
+    return s if s.isdigit() and len(s) >= 4 else arg(s)
+
+
 def result(lines, cid):
     tag = "A3GM|done|%s|" % cid
     for line in lines:
@@ -59,7 +65,7 @@ def main(argv):
         i = argv.index("--timeout"); timeout = float(argv[i + 1]); del argv[i:i + 2]
     if len(argv) < 3 or argv[0] not in ("--container", "--spool"):
         sys.exit(__doc__)
-    mode, where, action, args = argv[0], argv[1], argv[2].upper(), [arg(a) for a in argv[3:]]
+    mode, where, action, args = argv[0], argv[1], argv[2].upper(), [command_arg(a) for a in argv[3:]]
     cid = uuid.uuid4().hex[:12]
     name = "%d-%s.cmd" % (time.time_ns(), cid)
     body = sqf([cid, action, args])
@@ -106,6 +112,7 @@ def main(argv):
 def selftest():
     assert sqf(["a", 'say "hi"', 4, 0.5, True, [1, "x"]]) == '["a","say ""hi""",4,0.5,true,[1,"x"]]'
     assert [arg(s) for s in ["4", "0.5", "true", "[1,2]", "zombie", "-3"]] == [4, 0.5, True, [1, 2], "zombie", -3]
+    assert [command_arg(s) for s in ["065123", "0612", "76561190000000000"]] == ["065123", "0612", "76561190000000000"]
     assert result(["12:00:01 A3GM|done|abc|ZHELI|ok|zombie helicopter launched"], "abc") == ("ok", "zombie helicopter launched")
     assert result(["A3GM|done|abd|X|ok|y"], "abc") is None
 

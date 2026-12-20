@@ -263,7 +263,9 @@ A3GM_fnc_spot = {
 // FIREMISSION: mortars on a grid the caller names (corrections such as "add 100" are the Game Master's: it
 // sends the shifted grid). Refused danger close. args: [grid (6-10 digits), rounds 1-8]
 A3GM_fnc_fireMission = {
-    params [["_grid", "", [""]], ["_rounds", 4, [0]]];
+    params [["_grid", "", [""]], ["_rounds", 4, [0, ""]]];
+    _rounds = _rounds call A3GM_fnc_num;
+    if (isNil "_rounds") exitWith { [false, "rounds takes a number from 1 to 8"] };
     _grid = (_grid splitString " ,.-") joinString "";
     _rounds = 1 max (round _rounds min 8);
     private _pos = _grid call A3GM_fnc_gridPos;
@@ -329,7 +331,9 @@ A3GM_fnc_smoke = {
 // Friendly mortar mission on enemies near a player, never within 200 m of any player (or on the rebel HQ or
 // rebel fighters). args: [player name or "", rounds 1-6]
 A3GM_fnc_mortar = {
-    params [["_name", "", [""]], ["_rounds", 4, [0]]];
+    params [["_name", "", [""]], ["_rounds", 4, [0, ""]]];
+    _rounds = _rounds call A3GM_fnc_num;
+    if (isNil "_rounds") exitWith { [false, "rounds takes a number from 1 to 6"] };
     _rounds = 1 max (round _rounds min 6);
     private _target = [_name] call A3GM_fnc_target;
     if (isNull _target) exitWith { [false, "no player"] };
@@ -1473,7 +1477,9 @@ A3GM_fnc_gunship = {
 
 // args: [overcast 0-1, rain 0-1, fog 0-0.5]
 A3GM_fnc_weather = {
-    params [["_overcast", 0.5, [0]], ["_rain", 0, [0]], ["_fog", 0, [0]]];
+    params [["_overcast", 0.5, [0, ""]], ["_rain", 0, [0, ""]], ["_fog", 0, [0, ""]]];
+    _overcast = _overcast call A3GM_fnc_num; _rain = _rain call A3GM_fnc_num; _fog = _fog call A3GM_fnc_num;
+    if (isNil "_overcast" || {isNil "_rain"} || {isNil "_fog"}) exitWith { [false, "overcast, rain and fog take numbers from 0 to 1"] };
     _overcast = 0 max (_overcast min 1);
     _rain = 0 max (_rain min 1);
     _fog = 0 max (_fog min 0.5);
@@ -1487,7 +1493,9 @@ A3GM_fnc_weather = {
 
 // Occupant infantry hunting a player from 500-700 m out. args: [player name, "" or "@<grid>", size 2-8]
 A3GM_fnc_qrf = {
-    params [["_name", "", [""]], ["_size", 4, [0]]];
+    params [["_name", "", [""]], ["_size", 4, [0, ""]]];
+    _size = _size call A3GM_fnc_num;
+    if (isNil "_size") exitWith { [false, "size takes a number from 2 to 8"] };
     _size = 2 max (round _size min 8);
     // "@<grid>": a stand-in to hunt, for testing on an empty server
     private _target = if ((_name select [0, 1]) == "@") then { [_name] call A3GM_fnc_supportTarget } else { [_name] call A3GM_fnc_target };

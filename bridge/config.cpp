@@ -15,6 +15,7 @@ class CfgFunctions {
         class main {
             file = "\a3gm\functions";
             class tune { preInit = 1; };
+            class modfix { preInit = 1; };
             class init { postInit = 1; };
             class night { postInit = 1; };
             class strike { postInit = 1; };
