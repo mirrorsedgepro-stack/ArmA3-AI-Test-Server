@@ -28,6 +28,10 @@ What the check knows that a picture from one side does not show:
 - The fixtures a building draws besides its own shape (radiators, basins, stacks of bricks) count as part of it.
 - A piece on a walking line of AI soldiers or on a place for men of a real building, a thing that fell off its table, a model path the game
   does not know: each is a fault.
+- What no offline check shows: whether AI soldiers still walk the building. In one two-storey house type they ended on a dining table or
+  under the balcony about 8 times in 10 with the furniture in, and arrived 14 of 16 times without it, although no piece stood within 0.5 m of
+  a walking line. Prove a furnished real building on the bed: walk a unit from its first place to its farthest one several times with the
+  pieces shown and hidden (`hideObjectGlobal`), and compare how near he gets.
 - `check` runs every building a place file names; `audit.py` lists every building of the city with the roofed floor a man reaches from the
   street and what stands there, so a whole city can be worked through type by type (BRIEF.md and REVIEW.md, "Many buildings of one type").
 
