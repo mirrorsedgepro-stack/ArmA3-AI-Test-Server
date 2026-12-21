@@ -139,7 +139,9 @@ class Place:
         if not hasattr(s, "vw"):
             x0, z0, x1, z1 = s.p["box"]; c = s.w((x0 + x1) / 2, 0, (z0 + z1) / 2); rad = math.hypot(x1 - x0, z1 - z0) / 2 + 1; out = [np.zeros((0, 3, 3))]
             for k, r in s.near:
-                V, Fs = vis(nm(r)); V = V @ rot(r).T * (r[11] if len(r) > 11 else 1) + np.array(r[1:4]); T = V[np.array([(q[0], q[i], q[i + 1]) for q in Fs for i in range(1, len(q) - 1)])]
+                V, Fs = vis(nm(r))
+                if not len(V) or not len(Fs): continue      # an object with no drawn shape (an invisible barrier)
+                V = V @ rot(r).T * (r[11] if len(r) > 11 else 1) + np.array(r[1:4]); T = V[np.array([(q[0], q[i], q[i + 1]) for q in Fs for i in range(1, len(q) - 1)])]
                 T = T[(T[:, :, 2].max(1) > s.fz + .05) & (T[:, :, 2].min(1) < s.fz + 3.5) & (np.abs(T.mean(1) - c)[:, :2].max(1) < rad)]; N = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]); l = np.linalg.norm(N, axis=1)
                 out.append(T[(l > 1e-9) & (np.abs(N[:, 2]) < .7 * l)])
             s.vw = np.concatenate(out); s.vlo, s.vhi = s.vw.min(1), s.vw.max(1)
@@ -147,7 +149,9 @@ class Place:
     def level(s, row=None):
         """drawn level faces as triangles: of one piece, else of the buildings around near the storey's floor"""
         def of(r):
-            V, Fs = vis(nm(r)); V = V @ rot(r).T * (r[11] if len(r) > 11 else 1) + np.array(r[1:4]); T = V[np.array([(q[0], q[i], q[i + 1]) for q in Fs for i in range(1, len(q) - 1)])]
+            V, Fs = vis(nm(r))
+            if not len(V) or not len(Fs): return np.zeros((0, 3, 3))      # an object with no drawn shape (an invisible barrier)
+            V = V @ rot(r).T * (r[11] if len(r) > 11 else 1) + np.array(r[1:4]); T = V[np.array([(q[0], q[i], q[i + 1]) for q in Fs for i in range(1, len(q) - 1)])]
             N = np.cross(T[:, 1] - T[:, 0], T[:, 2] - T[:, 0]); l = np.linalg.norm(N, axis=1); return T[(l > 1e-9) & (np.abs(N[:, 2]) > .9 * l)]
         if row is not None: return of(row)
         if not hasattr(s, "vl"):
@@ -238,7 +242,9 @@ def picture(pl, out, eye, at, fov, size=(1100, 700), cut=None, marks=True):
     else: f = (at - eye) / np.linalg.norm(at - eye); r = np.cross(f, [0, 0, 1]); r /= np.linalg.norm(r); u = np.cross(r, f); k = W / 2 / math.tan(math.radians(fov / 2))
     light = np.array([.35, .25, .9]); light /= np.linalg.norm(light); labels = []
     for idx, row in [(-1, r_) for _, r_ in pl.near] + [(i, r_) for i, r_ in enumerate(pl.rows) if r_]:
-        V, F = vis(nm(row)); sc = row[11] if len(row) > 11 else 1; V = V @ rot(row).T * sc + np.array(row[1:4]); tri = np.array([(q[0], q[i], q[i + 1]) for q in F for i in range(1, len(q) - 1)])
+        V, F = vis(nm(row)); sc = row[11] if len(row) > 11 else 1
+        if not len(V): continue      # nothing drawn (an invisible barrier)
+        V = V @ rot(row).T * sc + np.array(row[1:4]); tri = np.array([(q[0], q[i], q[i + 1]) for q in F for i in range(1, len(q) - 1)])
         if not len(tri): continue
         T = V[tri]; mid = T.mean(1); keep = (np.abs(mid - (at if cut else eye))[:, :2].max(1) < 45) & (T[:, :, 2].max(1) > pl.fz - 1.5)
         if cut: keep &= T[:, :, 2].min(1) < pl.fz + cut
