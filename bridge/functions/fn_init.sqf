@@ -2106,13 +2106,17 @@ A3GM_chatTrace = false; publicVariable "A3GM_chatTrace";  // true: every client 
             ["fail", "ok"] select _ok, _detail call A3GM_fnc_clean];
     };
     private _readyLogged = false;
+    // Another game mode (the generic build on an ALiVE mission): no Antistasi campaign to wait for or to set up
+    private _antistasi = isClass (configFile >> "CfgPatches" >> "A3A_maps");
     diag_log text "A3GM|listening";
     while { true } do {
-        if (!_readyLogged && {missionNamespace getVariable ["serverInitDone", false]}) then {
+        if (!_readyLogged && {!_antistasi || {missionNamespace getVariable ["serverInitDone", false]}}) then {
             _readyLogged = true;
-            call A3GM_fnc_betterRadios;
-            call A3GM_fnc_nightHorror;
-            call A3GM_fnc_startGuns;
+            if (_antistasi) then {
+                call A3GM_fnc_betterRadios;
+                call A3GM_fnc_nightHorror;
+                call A3GM_fnc_startGuns;
+            };
             diag_log text "A3GM|ready";
         };
         private _raw = "a3gm" callExtension "poll";

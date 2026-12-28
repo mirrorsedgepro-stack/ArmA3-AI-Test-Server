@@ -17,6 +17,7 @@ class CfgFunctions {
             class tune { preInit = 1; };
             class modfix { preInit = 1; };
             class init { postInit = 1; };
+            class alive { postInit = 1; };
             class night { postInit = 1; };
             class strike { postInit = 1; };
             class gift { postInit = 1; };

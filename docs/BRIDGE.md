@@ -64,6 +64,20 @@ id for a support call, so later lines (`A3GM|support|<kind>|<id>|<stage>|...`) a
 | `MAPEXPORT` | – | `A3MX|...` lines: tree density, roads, buildings |
 | `TUNE` | `[prefix]` | every setting (or those starting with prefix): `name=value (default d, min..max): text;...`; values only (`ns.pertown=20>35;...`) when that is longer than one log line |
 
+### Other game modes
+
+The bridge is written for Antistasi and its addon does not load without it. `python3 bridge/build.py --generic a3gm.pbo`
+packs the same files with `config_generic.cpp`: no Antistasi needed, and only the settings, the command loop and
+`fn_alive.sqf` start. It answers `A3GM|ready` at once (there is no campaign to wait for). `STATE`, `SETTIME`, `TUNE`,
+`SAY`, `GRIDINFO` and `MAPEXPORT` work as above; actions that need Antistasi fail or do nothing. On the test bed:
+`test/bed.py up <profile> --servermod <dir with addons/a3gm.pbo and a3gm_x64.so>`, then
+`bridge/a3gm.py --container <name> ALIVE`.
+
+| Action | Arguments | Result |
+|---|---|---|
+| `ALIVE` | – | on an ALiVE mission: `date;profiles=WEST:n,EAST:n,GUER:n,CIV:n;men;spawned;opcom=side/control/factions/state:n,...#...;players;units;fps` |
+| `ALIVE` | `comps` | what ALiVE built (field HQs, camps): `count=n;class@faction@x,y;...`, as many as fit one log line |
+
 ### Settings (kept across restarts)
 
 | Action | Arguments | Result |
@@ -206,6 +220,7 @@ the file.
 | `bridge/tests/uav.sqf` | the caller's terminal connects to the support UAV, which leaves its loiter for a waypoint added later |
 | `bridge/tests/modfix.sqf` | the Nimitz functions, deck and flag; FP-1 drones clear high ground the old autopilot hits, and leave a loiter |
 | `bridge/tests/roofsite.sqf` | every roof outpost: fast travel, flag and men end on the roof and stay alive; a man walking in the sewer is left there |
+| `bridge/tests/alive.sqf` | generic build on an ALiVE mission: `ALIVE` and `ALIVE comps` answer with the campaign's numbers |
 | `bridge/tests/textnumbers.sqf` | MORTAR, FIREMISSION, WEATHER and QRF read numbers sent as text and refuse words |
 | `bridge/tests/nightscale.sqf` | night counting, every value at `.full`, darker nights, crates, the mission and survival bonuses, outbreak size |
 
